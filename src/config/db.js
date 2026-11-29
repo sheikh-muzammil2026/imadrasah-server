@@ -58,4 +58,7 @@ module.exports = {
   getAssignmentsCollection: () => getDB().collection("assignments"),
   getSubmissionsCollection: () => getDB().collection("submissions"),
   getGalleryCollection: () => getDB().collection("gallery"),
+  getConversationsCollection: () => getDB().collection("conversations"),
+  getMessagesCollection: () => getDB().collection("messages"),
+  getContactPermissionsCollection: () => getDB().collection("contact_permissions"),
 };

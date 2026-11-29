@@ -8,6 +8,7 @@ const ROLES = {
   ADMIN: "admin",
   TEACHER: "teacher",
   STUDENT: "student",
+  ACCOUNTANT: "accountant",
 };
 
 /**
@@ -46,6 +47,7 @@ const requireAnyAuthenticated = requireRole([
   ROLES.TEACHER,
   ROLES.ADMIN,
   ROLES.SUPER_ADMIN,
+  ROLES.ACCOUNTANT,
 ]);
 
 module.exports = {

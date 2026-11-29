@@ -1,0 +1,28 @@
+const express = require("express");
+const router = express.Router();
+const {
+  getContacts,
+  getConversations,
+  getOrCreateConversation,
+  getConversationMessages,
+  sendMessage,
+  listContactPermissions,
+  grantContactPermission,
+  revokeContactPermission,
+} = require("../controllers/messages.controller");
+const { authenticate } = require("../middleware/auth.middleware");
+const { requireSuperAdmin } = require("../middleware/rbac.middleware");
+
+// 1. Super Admin Contact-Approval Endpoints (placed before dynamic :conversationId)
+router.get("/admin/permissions", authenticate, requireSuperAdmin, listContactPermissions);
+router.post("/admin/permissions", authenticate, requireSuperAdmin, grantContactPermission);
+router.delete("/admin/permissions/:permissionId", authenticate, requireSuperAdmin, revokeContactPermission);
+
+// 2. Standard Authenticated Messaging Endpoints
+router.get("/contacts", authenticate, getContacts);
+router.get("/conversations", authenticate, getConversations);
+router.post("/conversations", authenticate, getOrCreateConversation);
+router.get("/:conversationId", authenticate, getConversationMessages);
+router.post("/:conversationId", authenticate, sendMessage);
+
+module.exports = router;
