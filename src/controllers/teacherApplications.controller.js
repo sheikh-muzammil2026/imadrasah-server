@@ -5,6 +5,83 @@ const {
   getDB,
 } = require("../config/db");
 const { recordAuditLog } = require("../services/auditLog.service");
+const {
+  getCloudinaryConfig,
+  uploadToCloudinary,
+  destroyFromCloudinary,
+} = require("../utils/cloudinary");
+
+const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_PDF_DATA_URI_LENGTH = 7.2 * 1024 * 1024; // ~5MB binary in base64
+
+function sanitizePdfBaseName(name) {
+  const base = String(name || "teacher-cv")
+    .replace(/\.pdf$/i, "")
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .replace(/_+/g, "_")
+    .slice(0, 48);
+  return `${base || "teacher_cv"}_${Date.now()}.pdf`;
+}
+
+// 0. Upload Teacher CV PDF to Cloudinary raw storage (Public)
+async function uploadTeacherCv(req, res) {
+  try {
+    const { fileData, fileName, fileSize, folder } = req.body || {};
+
+    if (!fileData || typeof fileData !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "অনুগ্রহ করে একটি পিডিএফ (.pdf) ফাইল নির্বাচন করুন।",
+      });
+    }
+
+    if (!fileData.startsWith("data:application/pdf;base64,")) {
+      return res.status(400).json({
+        success: false,
+        message: "শুধুমাত্র পিডিএফ (.pdf) ফাইল আপলোড করা যাবে।",
+      });
+    }
+
+    if (
+      fileData.length > MAX_PDF_DATA_URI_LENGTH ||
+      (typeof fileSize === "number" && fileSize > MAX_PDF_BYTES)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "পিডিএফ ফাইলের আকার সর্বোচ্চ ৫ মেগাবাইটের মধ্যে হতে হবে।",
+      });
+    }
+
+    if (!getCloudinaryConfig().isConfigured) {
+      return res.status(503).json({
+        success: false,
+        message: "Cloudinary কনফিগারেশন পাওয়া যায়নি। সার্ভারের .env ফাইল পরীক্ষা করুন।",
+      });
+    }
+
+    const cleanPublicId = sanitizePdfBaseName(fileName);
+    const uploaded = await uploadToCloudinary({
+      file: fileData,
+      folder: folder || "imadrasah/teacher-cvs",
+      resourceType: "raw",
+      publicId: cleanPublicId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      url: uploaded.url,
+      publicId: uploaded.publicId,
+      fileName: fileName || cleanPublicId,
+      fileSize: uploaded.bytes || fileSize || null,
+    });
+  } catch (error) {
+    console.error("Teacher CV upload error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "সিভি পিডিএফ আপলোড করতে সমস্যা হয়েছে।",
+    });
+  }
+}
 
 /**
  * Generate sequential unique Teacher ID starting from "0203"
@@ -54,14 +131,36 @@ async function submitApplication(req, res) {
     const {
       name,
       fatherName,
+      dateOfBirth,
       phone,
       email,
+      nationality,
+      countryOfResidence,
+      idType,
+      idNumber,
       nidOrBrn,
       qualification,
+      fieldOfStudy,
+      institutionAttended,
+      languages,
       department,
       experience,
       address,
+      photoUrl,
+      cvUrl,
+      cvType,
+      cvPublicId,
+      cvFileName,
+      cvFileSize,
+      certificatesUrl,
       bioOrCvLink,
+      hoursAvailable,
+      devices,
+      internetQuality,
+      environment,
+      techSkills,
+      specialSkills,
+      multiculturalComfort,
     } = req.body;
 
     if (!name || !phone || !email || !qualification || !department) {
@@ -71,17 +170,45 @@ async function submitApplication(req, res) {
       });
     }
 
+    const resolvedCvUrl = String(cvUrl || bioOrCvLink || "").trim();
+    const resolvedCvType =
+      cvType === "pdf" ? "pdf" : resolvedCvUrl ? "drive" : "drive";
+
     const applicationDoc = {
       name: name.trim(),
       fatherName: fatherName ? fatherName.trim() : "",
+      dateOfBirth: dateOfBirth || "",
       phone: phone.trim(),
       email: email.trim().toLowerCase(),
-      nidOrBrn: nidOrBrn ? nidOrBrn.trim() : "",
+      nationality: nationality ? nationality.trim() : "বাংলাদেশী",
+      countryOfResidence: countryOfResidence ? countryOfResidence.trim() : "বাংলাদেশ",
+      idType: idType || "nid",
+      idNumber: idNumber ? idNumber.trim() : nidOrBrn ? nidOrBrn.trim() : "",
+      nidOrBrn: nidOrBrn ? nidOrBrn.trim() : idNumber ? idNumber.trim() : "",
       qualification: qualification.trim(),
+      fieldOfStudy: fieldOfStudy ? fieldOfStudy.trim() : "",
+      institutionAttended: institutionAttended ? institutionAttended.trim() : "",
+      languages: languages ? languages.trim() : "বাংলা, ইংরেজি",
       department: department.trim(),
       experience: experience ? experience.trim() : "নতুন",
       address: address ? address.trim() : "",
-      bioOrCvLink: bioOrCvLink ? bioOrCvLink.trim() : "",
+      photoUrl: photoUrl ? photoUrl.trim() : "",
+      cvType: resolvedCvType,
+      cvUrl: resolvedCvUrl,
+      cvPublicId: resolvedCvType === "pdf" && cvPublicId ? String(cvPublicId).trim() : null,
+      cvFileName: resolvedCvType === "pdf" && cvFileName ? String(cvFileName).trim() : null,
+      cvFileSize: resolvedCvType === "pdf" && cvFileSize ? Number(cvFileSize) : null,
+      bioOrCvLink: resolvedCvUrl,
+      certificatesUrl: certificatesUrl ? certificatesUrl.trim() : "",
+      questionnaire: {
+        hoursAvailable: hoursAvailable || "১–২ ঘণ্টা",
+        devices: Array.isArray(devices) ? devices : [],
+        internetQuality: internetQuality || "ভালো",
+        environment: environment || "হ্যাঁ, নিরিবিলি পরিবেশ রয়েছে।",
+        techSkills: Array.isArray(techSkills) ? techSkills : [],
+        specialSkills: Array.isArray(specialSkills) ? specialSkills : [],
+        multiculturalComfort: multiculturalComfort || "হ্যাঁ",
+      },
       status: "pending",
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -309,11 +436,21 @@ async function deleteApplication(req, res) {
     const { id } = req.params;
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const result = await applicationsCollection.deleteOne(query);
+    const existing = await applicationsCollection.findOne(query);
 
-    if (result.deletedCount === 0) {
+    if (!existing) {
       return res.status(404).json({ success: false, message: "আবেদনটি খুঁজে পাওয়া যায়নি।" });
     }
+
+    if (existing.cvPublicId) {
+      try {
+        await destroyFromCloudinary(existing.cvPublicId, "raw");
+      } catch (err) {
+        console.warn("CV Cloudinary cleanup warning:", err?.message || err);
+      }
+    }
+
+    await applicationsCollection.deleteOne(query);
 
     res.json({
       success: true,
@@ -326,6 +463,7 @@ async function deleteApplication(req, res) {
 }
 
 module.exports = {
+  uploadTeacherCv,
   submitApplication,
   getAllApplications,
   getApplicationById,

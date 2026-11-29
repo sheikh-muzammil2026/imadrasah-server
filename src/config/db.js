@@ -57,4 +57,5 @@ module.exports = {
   getAttendanceCollection: () => getDB().collection("attendance_records"),
   getAssignmentsCollection: () => getDB().collection("assignments"),
   getSubmissionsCollection: () => getDB().collection("submissions"),
+  getGalleryCollection: () => getDB().collection("gallery"),
 };
