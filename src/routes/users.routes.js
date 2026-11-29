@@ -6,10 +6,14 @@ const {
   updateUserRole,
   toggleUserStatus,
   fetchAuditLogs,
+  uploadUserAvatar,
 } = require("../controllers/users.controller");
 const { authenticate } = require("../middleware/auth.middleware");
 const { requireAdmin, requireSuperAdmin } = require("../middleware/rbac.middleware");
 const authRoutes = require("./auth.routes");
+
+// Public avatar upload (for both Sign-Up registration and Profile updates)
+router.post("/upload-avatar", uploadUserAvatar);
 
 router.get("/stats", getDashboardStats);
 router.get("/users", authenticate, requireAdmin, getAllUsers);

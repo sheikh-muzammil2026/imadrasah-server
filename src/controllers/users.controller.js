@@ -8,6 +8,16 @@ const {
   getTeacherApplicationsCollection,
 } = require("../config/db");
 const { recordAuditLog, getAuditLogs } = require("../services/auditLog.service");
+const { getCloudinaryConfig, uploadToCloudinary } = require("../utils/cloudinary");
+
+const ALLOWED_AVATAR_MIMES = [
+  "data:image/jpeg;base64,",
+  "data:image/jpg;base64,",
+  "data:image/png;base64,",
+  "data:image/webp;base64,",
+];
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_AVATAR_DATA_URI_LENGTH = 7.5 * 1024 * 1024;
 
 // Get overview stats for Admin Dashboard & Public stats
 async function getDashboardStats(req, res) {
@@ -216,10 +226,72 @@ async function fetchAuditLogs(req, res) {
   }
 }
 
+// Upload User Avatar to Cloudinary (Public / Authenticated - No admin gate)
+async function uploadUserAvatar(req, res) {
+  try {
+    const { fileData, fileName, fileSize } = req.body || {};
+
+    if (!fileData || typeof fileData !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "অনুগ্রহ করে একটি ছবি (.jpg, .jpeg, .png, .webp) নির্বাচন করুন।",
+      });
+    }
+
+    const isValidMime = ALLOWED_AVATAR_MIMES.some((mime) => fileData.startsWith(mime));
+    if (!isValidMime) {
+      return res.status(400).json({
+        success: false,
+        message: "শুধুমাত্র .jpg, .jpeg, .png অথবা .webp ফরম্যাটের ছবি আপলোড করা যাবে।",
+      });
+    }
+
+    if (
+      fileData.length > MAX_AVATAR_DATA_URI_LENGTH ||
+      (typeof fileSize === "number" && fileSize > MAX_AVATAR_BYTES)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "ছবির আকার সর্বোচ্চ ৫ মেগাবাইটের মধ্যে হতে হবে।",
+      });
+    }
+
+    if (!getCloudinaryConfig().isConfigured) {
+      return res.status(503).json({
+        success: false,
+        message: "Cloudinary কনফিগারেশন পাওয়া যায়নি। সার্ভারের .env ফাইল পরীক্ষা করুন।",
+      });
+    }
+
+    const cleanPublicId = `avatar_${Date.now()}`;
+    const uploaded = await uploadToCloudinary({
+      file: fileData,
+      folder: "imadrasah/avatars",
+      resourceType: "image",
+      publicId: cleanPublicId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      url: uploaded.url,
+      publicId: uploaded.publicId,
+      fileName: fileName || cleanPublicId,
+      fileSize: uploaded.bytes || fileSize || null,
+    });
+  } catch (error) {
+    console.error("Avatar upload error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "প্রোফাইল ছবি আপলোড করতে সমস্যা হয়েছে।",
+    });
+  }
+}
+
 module.exports = {
   getDashboardStats,
   getAllUsers,
   updateUserRole,
   toggleUserStatus,
   fetchAuditLogs,
+  uploadUserAvatar,
 };
