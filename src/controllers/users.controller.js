@@ -4,6 +4,8 @@ const {
   getCoursesCollection,
   getEnrolledCollection,
   getEbooksCollection,
+  getCourseEnrollmentsCollection,
+  getTeacherApplicationsCollection,
 } = require("../config/db");
 const { recordAuditLog, getAuditLogs } = require("../services/auditLog.service");
 
@@ -14,25 +16,53 @@ async function getDashboardStats(req, res) {
     const coursesCollection = getCoursesCollection();
     const enrolledCollection = getEnrolledCollection();
     const ebooksCollection = getEbooksCollection();
+    const courseEnrollmentsCollection = getCourseEnrollmentsCollection ? getCourseEnrollmentsCollection() : null;
+    const teacherApplicationsCollection = getTeacherApplicationsCollection ? getTeacherApplicationsCollection() : null;
 
-    const [totalStudents, totalTeachers, totalCourses, totalEnrolled, totalEbooks] =
-      await Promise.all([
-        usersCollection.countDocuments({ role: "student" }).catch(() => 0),
-        usersCollection.countDocuments({ role: "teacher" }).catch(() => 0),
-        coursesCollection.countDocuments().catch(() => 0),
-        enrolledCollection.countDocuments().catch(() => 0),
-        ebooksCollection.countDocuments().catch(() => 0),
-      ]);
+    const [
+      totalStudents,
+      totalTeachers,
+      totalCourses,
+      totalEnrolled,
+      totalEbooks,
+      totalAdmins,
+      totalSuperAdmins,
+      pendingEnrollments,
+      pendingApps,
+    ] = await Promise.all([
+      usersCollection.countDocuments({ role: "student" }).catch(() => 0),
+      usersCollection.countDocuments({ role: "teacher" }).catch(() => 0),
+      coursesCollection.countDocuments().catch(() => 0),
+      (courseEnrollmentsCollection
+        ? courseEnrollmentsCollection.countDocuments({ status: "approved" })
+        : enrolledCollection.countDocuments()
+      ).catch(() => 0),
+      ebooksCollection.countDocuments().catch(() => 0),
+      usersCollection.countDocuments({ role: "admin" }).catch(() => 0),
+      usersCollection.countDocuments({ role: "super_admin" }).catch(() => 0),
+      (courseEnrollmentsCollection
+        ? courseEnrollmentsCollection.countDocuments({ status: "pending" })
+        : Promise.resolve(0)
+      ).catch(() => 0),
+      (teacherApplicationsCollection
+        ? teacherApplicationsCollection.countDocuments({ status: "pending" })
+        : Promise.resolve(0)
+      ).catch(() => 0),
+    ]);
 
     res.json({
       success: true,
       stats: {
-        registeredStudents: totalStudents > 0 ? totalStudents : 12400,
-        runningCourses: totalCourses > 0 ? totalCourses : 38,
-        experiencedTeachers: totalTeachers > 0 ? totalTeachers : 26,
-        certifiedStudents: 910,
-        totalEnrolled: totalEnrolled || 1450,
-        totalEbooks: totalEbooks || 24,
+        registeredStudents: totalStudents || 0,
+        runningCourses: totalCourses || 0,
+        experiencedTeachers: totalTeachers || 0,
+        certifiedStudents: 0,
+        totalEnrolled: totalEnrolled || 0,
+        totalEbooks: totalEbooks || 0,
+        totalAdmins: totalAdmins || 0,
+        totalSuperAdmins: totalSuperAdmins || 0,
+        pendingEnrollments: pendingEnrollments || 0,
+        pendingTeacherApplications: pendingApps || 0,
       },
     });
   } catch (error) {

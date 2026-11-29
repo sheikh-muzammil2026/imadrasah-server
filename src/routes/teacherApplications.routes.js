@@ -2,6 +2,8 @@ const express = require("express");
 const router = express.Router();
 const {
   uploadTeacherCv,
+  uploadTeacherPhoto,
+  uploadTeacherCertificate,
   submitApplication,
   getAllApplications,
   getApplicationById,
@@ -12,8 +14,10 @@ const {
 const { authenticate } = require("../middleware/auth.middleware");
 const { requireAdmin } = require("../middleware/rbac.middleware");
 
-// Public endpoints: Upload CV PDF & Submit application
+// Public endpoints: Upload CV PDF, Photo, Certificate & Submit application
 router.post("/upload-cv", uploadTeacherCv);
+router.post("/upload-photo", uploadTeacherPhoto);
+router.post("/upload-certificate", uploadTeacherCertificate);
 router.post("/", submitApplication);
 
 // Admin endpoints: List, Details, Approve, Reject, Delete (Protected by RBAC)

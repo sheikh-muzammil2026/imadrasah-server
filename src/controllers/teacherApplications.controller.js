@@ -83,6 +83,98 @@ async function uploadTeacherCv(req, res) {
   }
 }
 
+// Upload Teacher Profile Photo to Cloudinary (Public)
+async function uploadTeacherPhoto(req, res) {
+  try {
+    const { fileData, fileName, fileSize, folder } = req.body || {};
+
+    if (!fileData || typeof fileData !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "অনুগ্রহ করে একটি ছবি (.jpg, .jpeg, .png, .webp) নির্বাচন করুন।",
+      });
+    }
+
+    if (!getCloudinaryConfig().isConfigured) {
+      return res.status(503).json({
+        success: false,
+        message: "Cloudinary কনফিগারেশন পাওয়া যায়নি। সার্ভারের .env ফাইল পরীক্ষা করুন।",
+      });
+    }
+
+    const cleanPublicId = `photo_${Date.now()}`;
+    const uploaded = await uploadToCloudinary({
+      file: fileData,
+      folder: folder || "imadrasah/teacher-photos",
+      resourceType: "image",
+      publicId: cleanPublicId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      url: uploaded.url,
+      publicId: uploaded.publicId,
+      fileName: fileName || cleanPublicId,
+      fileSize: uploaded.bytes || fileSize || null,
+    });
+  } catch (error) {
+    console.error("Teacher photo upload error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "প্রোফাইল ছবি আপলোড করতে সমস্যা হয়েছে।",
+    });
+  }
+}
+
+// Upload Teacher Certificate / Ijazah Document (Public)
+async function uploadTeacherCertificate(req, res) {
+  try {
+    const { fileData, fileName, fileSize, folder } = req.body || {};
+
+    if (!fileData || typeof fileData !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "অনুগ্রহ করে একটি সনদপত্র বা ইজাযত ফাইল (.pdf, .jpg, .png) নির্বাচন করুন।",
+      });
+    }
+
+    if (!getCloudinaryConfig().isConfigured) {
+      return res.status(503).json({
+        success: false,
+        message: "Cloudinary কনফিগারেশন পাওয়া যায়নি। সার্ভারের .env ফাইল পরীক্ষা করুন।",
+      });
+    }
+
+    const isPdf =
+      fileData.startsWith("data:application/pdf;base64,") ||
+      String(fileName).toLowerCase().endsWith(".pdf");
+
+    const cleanPublicId = `cert_${Date.now()}${isPdf ? ".pdf" : ""}`;
+    const uploaded = await uploadToCloudinary({
+      file: fileData,
+      folder: folder || "imadrasah/teacher-certificates",
+      resourceType: isPdf ? "raw" : "image",
+      accessMode: isPdf ? "public" : undefined,
+      publicId: cleanPublicId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      url: uploaded.url,
+      publicId: uploaded.publicId,
+      fileName: fileName || cleanPublicId,
+      fileSize: uploaded.bytes || fileSize || null,
+      resourceType: isPdf ? "raw" : "image",
+    });
+  } catch (error) {
+    console.error("Teacher certificate upload error:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "সনদপত্র আপলোড করতে সমস্যা হয়েছে।",
+    });
+  }
+}
+
 /**
  * Generate sequential unique Teacher ID starting from "0203"
  * "02" = Teacher prefix code.
@@ -147,12 +239,17 @@ async function submitApplication(req, res) {
       experience,
       address,
       photoUrl,
+      photoType,
+      photoPublicId,
       cvUrl,
       cvType,
       cvPublicId,
       cvFileName,
       cvFileSize,
       certificatesUrl,
+      certificatesType,
+      certificatesPublicId,
+      certificatesFileName,
       bioOrCvLink,
       hoursAvailable,
       devices,
@@ -193,6 +290,8 @@ async function submitApplication(req, res) {
       experience: experience ? experience.trim() : "নতুন",
       address: address ? address.trim() : "",
       photoUrl: photoUrl ? photoUrl.trim() : "",
+      photoType: photoType || (photoUrl ? "url" : ""),
+      photoPublicId: photoPublicId ? String(photoPublicId).trim() : null,
       cvType: resolvedCvType,
       cvUrl: resolvedCvUrl,
       cvPublicId: resolvedCvType === "pdf" && cvPublicId ? String(cvPublicId).trim() : null,
@@ -200,6 +299,9 @@ async function submitApplication(req, res) {
       cvFileSize: resolvedCvType === "pdf" && cvFileSize ? Number(cvFileSize) : null,
       bioOrCvLink: resolvedCvUrl,
       certificatesUrl: certificatesUrl ? certificatesUrl.trim() : "",
+      certificatesType: certificatesType || (certificatesUrl ? "url" : ""),
+      certificatesPublicId: certificatesPublicId ? String(certificatesPublicId).trim() : null,
+      certificatesFileName: certificatesFileName ? String(certificatesFileName).trim() : null,
       questionnaire: {
         hoursAvailable: hoursAvailable || "১–২ ঘণ্টা",
         devices: Array.isArray(devices) ? devices : [],
@@ -464,6 +566,8 @@ async function deleteApplication(req, res) {
 
 module.exports = {
   uploadTeacherCv,
+  uploadTeacherPhoto,
+  uploadTeacherCertificate,
   submitApplication,
   getAllApplications,
   getApplicationById,

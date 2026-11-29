@@ -10,7 +10,7 @@ const { ObjectId } = require("mongodb");
  */
 router.post("/register", async (req, res) => {
   try {
-    const { name, email, password, role } = req.body || {};
+    const { name, email, password, role, image } = req.body || {};
 
     if (!name || !email || !password) {
       return res.status(400).json({
@@ -45,6 +45,7 @@ router.post("/register", async (req, res) => {
       email: normalizedEmail,
       password: hashedPassword,
       role: role || "student",
+      image: image ? String(image).trim() : null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -59,6 +60,7 @@ router.post("/register", async (req, res) => {
         name: newUser.name,
         email: newUser.email,
         role: newUser.role,
+        image: newUser.image,
       },
     });
   } catch (error) {
@@ -107,6 +109,7 @@ router.post("/login", async (req, res) => {
         role: user.role || "student",
         studentId: user.studentId || null,
         teacherId: user.teacherId || null,
+        image: user.image || null,
       },
     });
   } catch (error) {
@@ -137,11 +140,124 @@ router.get("/me/:email", async (req, res) => {
         role: user.role || "student",
         studentId: user.studentId || null,
         teacherId: user.teacherId || null,
+        image: user.image || null,
       },
     });
   } catch (error) {
     console.error("Error fetching user:", error);
     res.status(500).json({ success: false, message: "Internal Server Error" });
+  }
+});
+
+// Profile endpoints
+router.get("/profile", async (req, res) => {
+  try {
+    const usersCollection = getUsersCollection();
+    const { email } = req.query;
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Email required" });
+    }
+    const user = await usersCollection.findOne(
+      { email: email.toLowerCase().trim() },
+      { projection: { password: 0 } }
+    );
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    return res.json({
+      success: true,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role || "student",
+        studentId: user.studentId || null,
+        teacherId: user.teacherId || null,
+        image: user.image || null,
+        phone: user.phone || "",
+        bio: user.bio || "",
+        designation: user.designation || "",
+        address: user.address || "",
+        gender: user.gender || "",
+        createdAt: user.createdAt,
+      },
+    });
+  } catch (error) {
+    console.error("GET /profile error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put("/profile", async (req, res) => {
+  try {
+    const usersCollection = getUsersCollection();
+    const { email, name, phone, bio, designation, address, gender, image } = req.body || {};
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Email required" });
+    }
+    const normalizedEmail = email.toLowerCase().trim();
+    const updateFields = { updatedAt: new Date() };
+    if (name !== undefined) updateFields.name = String(name).trim();
+    if (phone !== undefined) updateFields.phone = String(phone).trim();
+    if (bio !== undefined) updateFields.bio = String(bio).trim();
+    if (designation !== undefined) updateFields.designation = String(designation).trim();
+    if (address !== undefined) updateFields.address = String(address).trim();
+    if (gender !== undefined) updateFields.gender = String(gender).trim();
+    if (image !== undefined) updateFields.image = image ? String(image).trim() : null;
+
+    await usersCollection.updateOne({ email: normalizedEmail }, { $set: updateFields });
+    const updated = await usersCollection.findOne(
+      { email: normalizedEmail },
+      { projection: { password: 0 } }
+    );
+    return res.json({
+      success: true,
+      message: "Profile updated successfully",
+      user: {
+        id: updated._id,
+        name: updated.name,
+        email: updated.email,
+        role: updated.role || "student",
+        studentId: updated.studentId || null,
+        teacherId: updated.teacherId || null,
+        image: updated.image || null,
+        phone: updated.phone || "",
+        bio: updated.bio || "",
+        designation: updated.designation || "",
+        address: updated.address || "",
+        gender: updated.gender || "",
+      },
+    });
+  } catch (error) {
+    console.error("PUT /profile error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post("/change-password", async (req, res) => {
+  try {
+    const usersCollection = getUsersCollection();
+    const { email, currentPassword, newPassword } = req.body || {};
+    if (!email || !currentPassword || !newPassword) {
+      return res.status(400).json({ success: false, message: "সকল তথ্য আবশ্যক।" });
+    }
+    const normalizedEmail = email.toLowerCase().trim();
+    const user = await usersCollection.findOne({ email: normalizedEmail });
+    if (!user) {
+      return res.status(404).json({ success: false, message: "ব্যবহারকারী পাওয়া যায়নি।" });
+    }
+    if (!verifyPassword(currentPassword, user.password)) {
+      return res.status(400).json({ success: false, message: "বর্তমান পাসওয়ার্ডটি সঠিক নয়।" });
+    }
+    const hashed = hashPassword(newPassword);
+    await usersCollection.updateOne(
+      { email: normalizedEmail },
+      { $set: { password: hashed, updatedAt: new Date() } }
+    );
+    return res.json({ success: true, message: "পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে!" });
+  } catch (error) {
+    console.error("POST /change-password error:", error);
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 
