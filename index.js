@@ -18,6 +18,7 @@ const teacherRoutes = require("./src/routes/teacher.routes");
 const chatbotRoutes = require("./src/routes/chatbot.routes");
 const galleryRoutes = require("./src/routes/gallery.routes");
 const messagesRoutes = require("./src/routes/messages.routes");
+const teacherLeavesRoutes = require("./src/routes/teacherLeaves.routes");
 
 const app = express();
 const port = process.env.PORT || 8000;
@@ -45,6 +46,7 @@ app.use("/api/attendance", teacherRoutes);
 app.use("/api/chatbot", chatbotRoutes);
 app.use("/api/gallery", galleryRoutes);
 app.use("/api/messages", messagesRoutes);
+app.use("/api/teacher-leaves", teacherLeavesRoutes);
 
 // Backwards-compatible aliases
 app.use("/courses", coursesRoutes);

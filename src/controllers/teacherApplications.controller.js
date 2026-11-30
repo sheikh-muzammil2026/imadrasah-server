@@ -11,19 +11,28 @@ const {
   destroyFromCloudinary,
 } = require("../utils/cloudinary");
 
-const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5MB
-const MAX_PDF_DATA_URI_LENGTH = 7.2 * 1024 * 1024; // ~5MB binary in base64
+const MAX_CV_BYTES = 5 * 1024 * 1024; // 5MB
+const MAX_CV_DATA_URI_LENGTH = 7.5 * 1024 * 1024; // ~5MB binary in base64
 
-function sanitizePdfBaseName(name) {
+const ALLOWED_CV_MIME_PREFIXES = [
+  "data:application/pdf;base64,",
+  "data:application/msword;base64,",
+  "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,",
+  "data:application/octet-stream;base64,",
+];
+
+function sanitizeCvBaseName(name) {
+  const extMatch = String(name || "").match(/\.(pdf|docx?)$/i);
+  const ext = extMatch ? extMatch[0].toLowerCase() : ".pdf";
   const base = String(name || "teacher-cv")
-    .replace(/\.pdf$/i, "")
+    .replace(/\.(pdf|docx?)$/i, "")
     .replace(/[^a-zA-Z0-9_-]/g, "_")
     .replace(/_+/g, "_")
     .slice(0, 48);
-  return `${base || "teacher_cv"}_${Date.now()}.pdf`;
+  return `${base || "teacher_cv"}_${Date.now()}${ext}`;
 }
 
-// 0. Upload Teacher CV PDF to Cloudinary raw storage (Public)
+// 0. Upload Teacher CV (PDF / DOC / DOCX) to Cloudinary raw storage (Public)
 async function uploadTeacherCv(req, res) {
   try {
     const { fileData, fileName, fileSize, folder } = req.body || {};
@@ -31,24 +40,27 @@ async function uploadTeacherCv(req, res) {
     if (!fileData || typeof fileData !== "string") {
       return res.status(400).json({
         success: false,
-        message: "অনুগ্রহ করে একটি পিডিএফ (.pdf) ফাইল নির্বাচন করুন।",
+        message: "অনুগ্রহ করে একটি সিভি (.pdf, .doc, .docx) ফাইল নির্বাচন করুন।",
       });
     }
 
-    if (!fileData.startsWith("data:application/pdf;base64,")) {
+    const hasAllowedMime = ALLOWED_CV_MIME_PREFIXES.some((prefix) => fileData.startsWith(prefix));
+    const hasAllowedExt = /\.(pdf|docx?)$/i.test(String(fileName || ""));
+
+    if (!hasAllowedMime && !hasAllowedExt) {
       return res.status(400).json({
         success: false,
-        message: "শুধুমাত্র পিডিএফ (.pdf) ফাইল আপলোড করা যাবে।",
+        message: "শুধুমাত্র পিডিএফ (.pdf) অথবা ওয়ার্ড (.doc, .docx) ফাইল আপলোড করা যাবে।",
       });
     }
 
     if (
-      fileData.length > MAX_PDF_DATA_URI_LENGTH ||
-      (typeof fileSize === "number" && fileSize > MAX_PDF_BYTES)
+      fileData.length > MAX_CV_DATA_URI_LENGTH ||
+      (typeof fileSize === "number" && fileSize > MAX_CV_BYTES)
     ) {
       return res.status(400).json({
         success: false,
-        message: "পিডিএফ ফাইলের আকার সর্বোচ্চ ৫ মেগাবাইটের মধ্যে হতে হবে।",
+        message: "সিভি ফাইলের আকার সর্বোচ্চ ৫ মেগাবাইটের মধ্যে হতে হবে।",
       });
     }
 
@@ -59,7 +71,7 @@ async function uploadTeacherCv(req, res) {
       });
     }
 
-    const cleanPublicId = sanitizePdfBaseName(fileName);
+    const cleanPublicId = sanitizeCvBaseName(fileName);
     const uploaded = await uploadToCloudinary({
       file: fileData,
       folder: folder || "imadrasah/teacher-cvs",
@@ -78,7 +90,7 @@ async function uploadTeacherCv(req, res) {
     console.error("Teacher CV upload error:", error);
     return res.status(500).json({
       success: false,
-      message: error.message || "সিভি পিডিএফ আপলোড করতে সমস্যা হয়েছে।",
+      message: error.message || "সিভি ফাইল আপলোড করতে সমস্যা হয়েছে।",
     });
   }
 }
@@ -224,10 +236,13 @@ async function submitApplication(req, res) {
       name,
       fatherName,
       dateOfBirth,
+      countryCode,
       phone,
+      phoneNumber,
       email,
       nationality,
       countryOfResidence,
+      countryOther,
       idType,
       idNumber,
       nidOrBrn,
@@ -260,7 +275,9 @@ async function submitApplication(req, res) {
       multiculturalComfort,
     } = req.body;
 
-    if (!name || !phone || !email || !qualification || !department) {
+    const fullPhone = String(phone || (countryCode && phoneNumber ? `${countryCode} ${phoneNumber}` : phoneNumber) || "").trim();
+
+    if (!name || !fullPhone || !email || !qualification || !department) {
       return res.status(400).json({
         success: false,
         message: "অনুগ্রহ করে সকল আবশ্যক তথ্য (নাম, ফোন, ইমেইল, শিক্ষাগত যোগ্যতা ও বিভাগ) পূরণ করুন।",
@@ -268,17 +285,25 @@ async function submitApplication(req, res) {
     }
 
     const resolvedCvUrl = String(cvUrl || bioOrCvLink || "").trim();
-    const resolvedCvType =
-      cvType === "pdf" ? "pdf" : resolvedCvUrl ? "drive" : "drive";
+    const isUploadedCv = cvType === "pdf" || cvType === "upload" || cvType === "file";
+    const resolvedCvType = isUploadedCv ? "upload" : resolvedCvUrl ? "drive" : "drive";
+
+    const resolvedCountry =
+      (countryOfResidence === "other" || countryOfResidence === "অন্যান্য")
+        ? String(countryOther || "").trim() || "অন্যান্য"
+        : String(countryOfResidence || "").trim();
 
     const applicationDoc = {
       name: name.trim(),
       fatherName: fatherName ? fatherName.trim() : "",
       dateOfBirth: dateOfBirth || "",
-      phone: phone.trim(),
+      countryCode: countryCode ? countryCode.trim() : null,
+      phone: fullPhone,
+      phoneNumber: phoneNumber ? phoneNumber.trim() : fullPhone,
       email: email.trim().toLowerCase(),
-      nationality: nationality ? nationality.trim() : "বাংলাদেশী",
-      countryOfResidence: countryOfResidence ? countryOfResidence.trim() : "বাংলাদেশ",
+      nationality: nationality ? nationality.trim() : "",
+      countryOfResidence: resolvedCountry,
+      countryOther: countryOther ? countryOther.trim() : null,
       idType: idType || "nid",
       idNumber: idNumber ? idNumber.trim() : nidOrBrn ? nidOrBrn.trim() : "",
       nidOrBrn: nidOrBrn ? nidOrBrn.trim() : idNumber ? idNumber.trim() : "",
@@ -294,9 +319,9 @@ async function submitApplication(req, res) {
       photoPublicId: photoPublicId ? String(photoPublicId).trim() : null,
       cvType: resolvedCvType,
       cvUrl: resolvedCvUrl,
-      cvPublicId: resolvedCvType === "pdf" && cvPublicId ? String(cvPublicId).trim() : null,
-      cvFileName: resolvedCvType === "pdf" && cvFileName ? String(cvFileName).trim() : null,
-      cvFileSize: resolvedCvType === "pdf" && cvFileSize ? Number(cvFileSize) : null,
+      cvPublicId: isUploadedCv && cvPublicId ? String(cvPublicId).trim() : null,
+      cvFileName: isUploadedCv && cvFileName ? String(cvFileName).trim() : null,
+      cvFileSize: isUploadedCv && cvFileSize ? Number(cvFileSize) : null,
       bioOrCvLink: resolvedCvUrl,
       certificatesUrl: certificatesUrl ? certificatesUrl.trim() : "",
       certificatesType: certificatesType || (certificatesUrl ? "url" : ""),

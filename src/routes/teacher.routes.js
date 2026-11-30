@@ -8,9 +8,17 @@ const {
   createAssignment,
   getSubmissions,
   gradeSubmission,
+  getTeacherAttendance,
+  saveTeacherAttendance,
 } = require("../controllers/teacher.controller");
 const { authenticate } = require("../middleware/auth.middleware");
 const { requireTeacher } = require("../middleware/rbac.middleware");
+
+// Teacher daily check-in & class attendance
+router.get("/check-in", authenticate, getTeacherAttendance);
+router.post("/check-in", authenticate, requireTeacher, saveTeacherAttendance);
+router.get("/daily-attendance", authenticate, getTeacherAttendance);
+router.post("/daily-attendance", authenticate, requireTeacher, saveTeacherAttendance);
 
 // Attendance management
 router.post("/attendance", authenticate, requireTeacher, saveAttendance);

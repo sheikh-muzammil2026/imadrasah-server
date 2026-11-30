@@ -98,16 +98,21 @@ async function getContacts(req, res) {
         .sort({ name: 1 })
         .toArray();
 
-      const contacts = users.map((u) => ({
-        id: u._id.toString(),
-        name: u.name,
-        email: u.email,
-        role: u.role || "student",
-        image: u.image || null,
-        studentId: u.studentId || null,
-        teacherId: u.teacherId || null,
-        designation: u.designation || null,
-      }));
+      const contacts = users.map((u) => {
+        const isOnline = Boolean(u.lastActiveAt && (Date.now() - new Date(u.lastActiveAt).getTime() < 90000));
+        return {
+          id: u._id.toString(),
+          name: u.name,
+          email: u.email,
+          role: u.role || "student",
+          image: u.image || null,
+          studentId: u.studentId || null,
+          teacherId: u.teacherId || null,
+          designation: u.designation || null,
+          lastActiveAt: u.lastActiveAt || null,
+          isOnline,
+        };
+      });
 
       return res.json({ success: true, contacts });
     }
@@ -166,16 +171,21 @@ async function getContacts(req, res) {
       .sort({ name: 1 })
       .toArray();
 
-    const contacts = users.map((u) => ({
-      id: u._id.toString(),
-      name: u.name,
-      email: u.email,
-      role: u.role || "student",
-      image: u.image || null,
-      studentId: u.studentId || null,
-      teacherId: u.teacherId || null,
-      designation: u.designation || null,
-    }));
+    const contacts = users.map((u) => {
+      const isOnline = Boolean(u.lastActiveAt && (Date.now() - new Date(u.lastActiveAt).getTime() < 90000));
+      return {
+        id: u._id.toString(),
+        name: u.name,
+        email: u.email,
+        role: u.role || "student",
+        image: u.image || null,
+        studentId: u.studentId || null,
+        teacherId: u.teacherId || null,
+        designation: u.designation || null,
+        lastActiveAt: u.lastActiveAt || null,
+        isOnline,
+      };
+    });
 
     return res.json({ success: true, contacts });
   } catch (error) {
@@ -196,12 +206,37 @@ async function getConversations(req, res) {
   try {
     await initMessagingIndexes();
     const currentUserId = req.user.id;
-    const conversationsCollection = getConversationsCollection();
+    const usersCollection = getUsersCollection();
 
+    // Heartbeat update caller's lastActiveAt
+    await usersCollection.updateOne(
+      { _id: ObjectId.isValid(currentUserId) ? new ObjectId(currentUserId) : currentUserId },
+      { $set: { lastActiveAt: new Date() } }
+    ).catch(() => {});
+
+    const conversationsCollection = getConversationsCollection();
     const threads = await conversationsCollection
       .find({ participantIds: currentUserId })
       .sort({ updatedAt: -1 })
       .toArray();
+
+    // Collect recipient user IDs to fetch real-time online status
+    const recipientUserIds = threads.map((c) => {
+      const other = (c.participants || []).find((p) => String(p.userId) !== String(currentUserId));
+      return other?.userId ? String(other.userId) : null;
+    }).filter(Boolean);
+
+    const recipientObjectIds = recipientUserIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+    const activeUsersList = await usersCollection.find(
+      { $or: [{ _id: { $in: recipientObjectIds } }, { id: { $in: recipientUserIds } }] },
+      { projection: { _id: 1, id: 1, lastActiveAt: 1 } }
+    ).toArray().catch(() => []);
+
+    const userActivityMap = {};
+    activeUsersList.forEach((u) => {
+      if (u._id) userActivityMap[u._id.toString()] = u.lastActiveAt;
+      if (u.id) userActivityMap[String(u.id)] = u.lastActiveAt;
+    });
 
     let totalUnread = 0;
     const conversations = threads.map((c) => {
@@ -217,12 +252,20 @@ async function getConversations(req, res) {
         image: null,
       };
 
+      const otherUserIdStr = String(otherParticipant.userId || "");
+      const otherLastActive = userActivityMap[otherUserIdStr] || otherParticipant.lastActiveAt || null;
+      const isOnline = Boolean(otherLastActive && (Date.now() - new Date(otherLastActive).getTime() < 90000));
+
       return {
         id: c._id.toString(),
         type: c.type || "direct",
         participantIds: c.participantIds,
         participants: c.participants,
-        recipient: otherParticipant,
+        recipient: {
+          ...otherParticipant,
+          lastActiveAt: otherLastActive,
+          isOnline,
+        },
         lastMessage: c.lastMessage || null,
         unreadCount: unread,
         updatedAt: c.updatedAt || c.createdAt,
