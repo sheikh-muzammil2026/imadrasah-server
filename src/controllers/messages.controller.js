@@ -22,6 +22,7 @@ async function initMessagingIndexes() {
       conversations.createIndex({ participantIds: 1, updatedAt: -1 }).catch(() => {}),
       conversations.createIndex({ updatedAt: -1 }).catch(() => {}),
       messages.createIndex({ conversationId: 1, createdAt: 1 }).catch(() => {}),
+      messages.createIndex({ createdAt: 1 }, { expireAfterSeconds: 604800 }).catch(() => {}),
       messages.createIndex({ recipientId: 1, isRead: 1 }).catch(() => {}),
       permissions.createIndex({ pairKey: 1 }, { unique: true }).catch(() => {}),
       permissions.createIndex({ userAId: 1 }).catch(() => {}),
@@ -466,7 +467,8 @@ async function getConversationMessages(req, res) {
       });
     }
 
-    // Fetch messages
+    // Fetch messages (7-day cutoff safety filter)
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const msgs = await messagesCollection
       .find({
         $or: [
@@ -474,6 +476,7 @@ async function getConversationMessages(req, res) {
           { conversationId: conv._id.toString() },
           { conversationId: String(conversationId) },
         ],
+        createdAt: { $gte: sevenDaysAgo },
       })
       .sort({ createdAt: 1 })
       .toArray();
@@ -863,6 +866,154 @@ async function revokeContactPermission(req, res) {
   }
 }
 
+/**
+ * DELETE /api/messages/:conversationId
+ * Manually clears all chat history for this conversation
+ */
+async function clearConversationHistory(req, res) {
+  try {
+    const currentUserId = req.user.id;
+    const { conversationId } = req.params;
+
+    if (!conversationId) {
+      return res.status(400).json({ success: false, message: "কথোপকথন আইডি আবশ্যক।" });
+    }
+
+    const conversationsCollection = getConversationsCollection();
+    const messagesCollection = getMessagesCollection();
+
+    const convQuery = ObjectId.isValid(conversationId)
+      ? { _id: new ObjectId(conversationId) }
+      : { id: conversationId };
+
+    const conv = await conversationsCollection.findOne(convQuery);
+    if (!conv) {
+      return res.status(404).json({ success: false, message: "কথোপকথন খুঁজে পাওয়া যায়নি।" });
+    }
+
+    if (!conv.participantIds || !conv.participantIds.includes(currentUserId)) {
+      return res.status(403).json({
+        success: false,
+        message: "এই কথোপকথনের চ্যাট হিস্ট্রি মুছে ফেলার অনুমতি নেই।",
+      });
+    }
+
+    await messagesCollection.deleteMany({
+      $or: [
+        { conversationId: conv._id },
+        { conversationId: conv._id.toString() },
+        { conversationId: String(conversationId) },
+      ],
+    });
+
+    const resetUnread = {};
+    (conv.participantIds || []).forEach((pid) => {
+      resetUnread[`unreadCounts.${pid}`] = 0;
+    });
+
+    await conversationsCollection.updateOne(
+      { _id: conv._id },
+      {
+        $set: {
+          lastMessage: null,
+          ...resetUnread,
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    res.json({
+      success: true,
+      message: "কথোপকথনের সকল চ্যাট হিস্ট্রি সফলভাবে মুছে ফেলা হয়েছে।",
+    });
+  } catch (error) {
+    console.error("clearConversationHistory error:", error);
+    res.status(500).json({
+      success: false,
+      message: "চ্যাট হিস্ট্রি মুছতে সমস্যা হয়েছে।",
+      error: error.message,
+    });
+  }
+}
+
+/**
+ * Toggle or update reaction on a message
+ */
+async function toggleMessageReaction(req, res) {
+  try {
+    const currentUserId = String(req.user.id || req.user._id);
+    const { messageId, emoji } = req.body;
+
+    if (!messageId || !emoji) {
+      return res.status(400).json({
+        success: false,
+        message: "মেসেজ আইডি এবং ইমোজি আবশ্যক।",
+      });
+    }
+
+    const messagesCollection = getMessagesCollection();
+    const msgQuery = ObjectId.isValid(messageId)
+      ? { _id: new ObjectId(messageId) }
+      : { id: messageId };
+
+    const message = await messagesCollection.findOne(msgQuery);
+    if (!message) {
+      return res.status(404).json({
+        success: false,
+        message: "মেসেজটি খুঁজে পাওয়া যায়নি।",
+      });
+    }
+
+    const existingReactions = Array.isArray(message.reactions) ? [...message.reactions] : [];
+    const existingIndex = existingReactions.findIndex(
+      (r) => String(r.userId) === currentUserId
+    );
+
+    let updatedReactions;
+    if (existingIndex > -1) {
+      if (existingReactions[existingIndex].emoji === emoji) {
+        // Toggle off
+        updatedReactions = existingReactions.filter((_, idx) => idx !== existingIndex);
+      } else {
+        // Update emoji
+        updatedReactions = existingReactions.map((r, idx) =>
+          idx === existingIndex
+            ? { ...r, emoji, updatedAt: new Date() }
+            : r
+        );
+      }
+    } else {
+      updatedReactions = [
+        ...existingReactions,
+        {
+          userId: currentUserId,
+          userName: req.user.name || "ব্যবহারকারী",
+          emoji,
+          createdAt: new Date(),
+        },
+      ];
+    }
+
+    await messagesCollection.updateOne(
+      { _id: message._id },
+      { $set: { reactions: updatedReactions } }
+    );
+
+    res.json({
+      success: true,
+      messageId: message._id.toString(),
+      reactions: updatedReactions,
+    });
+  } catch (error) {
+    console.error("toggleMessageReaction error:", error);
+    res.status(500).json({
+      success: false,
+      message: "রিঅ্যাকশন আপডেট করতে সমস্যা হয়েছে।",
+      error: error.message,
+    });
+  }
+}
+
 module.exports = {
   initMessagingIndexes,
   hasContactPermission,
@@ -871,6 +1022,8 @@ module.exports = {
   getOrCreateConversation,
   getConversationMessages,
   sendMessage,
+  clearConversationHistory,
+  toggleMessageReaction,
   listContactPermissions,
   grantContactPermission,
   revokeContactPermission,

@@ -6,6 +6,8 @@ const {
   getOrCreateConversation,
   getConversationMessages,
   sendMessage,
+  clearConversationHistory,
+  toggleMessageReaction,
   listContactPermissions,
   grantContactPermission,
   revokeContactPermission,
@@ -24,5 +26,8 @@ router.get("/conversations", authenticate, getConversations);
 router.post("/conversations", authenticate, getOrCreateConversation);
 router.get("/:conversationId", authenticate, getConversationMessages);
 router.post("/:conversationId", authenticate, sendMessage);
+router.patch("/:conversationId", authenticate, toggleMessageReaction);
+router.patch("/:conversationId/react", authenticate, toggleMessageReaction);
+router.delete("/:conversationId", authenticate, clearConversationHistory);
 
 module.exports = router;
