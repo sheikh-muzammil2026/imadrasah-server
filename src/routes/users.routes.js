@@ -5,6 +5,7 @@ const {
   getAllUsers,
   updateUserRole,
   toggleUserStatus,
+  deleteUser,
   fetchAuditLogs,
   uploadUserAvatar,
 } = require("../controllers/users.controller");
@@ -19,6 +20,7 @@ router.get("/stats", getDashboardStats);
 router.get("/users", authenticate, requireAdmin, getAllUsers);
 router.patch("/users/:id/role", authenticate, requireAdmin, updateUserRole);
 router.patch("/users/:id/status", authenticate, requireAdmin, toggleUserStatus);
+router.delete("/users/:id", authenticate, requireAdmin, deleteUser);
 router.get("/audit-logs", authenticate, requireSuperAdmin, fetchAuditLogs);
 
 // Forward /api/users/register and /api/users/login to auth router

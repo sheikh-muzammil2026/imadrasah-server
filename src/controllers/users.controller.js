@@ -42,7 +42,14 @@ async function getDashboardStats(req, res) {
     ] = await Promise.all([
       usersCollection.countDocuments({ role: "student" }).catch(() => 0),
       usersCollection.countDocuments({ role: "teacher" }).catch(() => 0),
-      coursesCollection.countDocuments().catch(() => 0),
+      coursesCollection
+        .countDocuments({
+          $or: [
+            { status: "approved", isPublished: true },
+            { status: { $exists: false }, isPublished: { $ne: false } },
+          ],
+        })
+        .catch(() => 0),
       (courseEnrollmentsCollection
         ? courseEnrollmentsCollection.countDocuments({ status: "approved" })
         : enrolledCollection.countDocuments()
@@ -214,6 +221,88 @@ async function toggleUserStatus(req, res) {
   }
 }
 
+// Permanently delete a user from MongoDB users collection (Admin / Super Admin)
+async function deleteUser(req, res) {
+  try {
+    const usersCollection = getUsersCollection();
+    const { id } = req.params;
+
+    if (!id) {
+      return res.status(400).json({ success: false, message: "ব্যবহারকারী আইডি আবশ্যক।" });
+    }
+
+    const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
+    const targetUser = await usersCollection.findOne(query);
+
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "ব্যবহারকারী পাওয়া যায়নি।" });
+    }
+
+    // Self-deletion protection: Active Admin / Super Admin cannot delete their own account
+    const actorId = req.user?.id ? String(req.user.id) : "";
+    const actorEmail = (req.user?.email || "").toLowerCase().trim();
+    const targetId = targetUser._id ? targetUser._id.toString() : String(targetUser.id || "");
+    const targetEmail = (targetUser.email || "").toLowerCase().trim();
+
+    if ((actorId && actorId === targetId) || (actorEmail && targetEmail && actorEmail === targetEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "আপনি নিজের অ্যাকাউন্ট স্থায়ীভাবে মুছে ফেলতে পারবেন না।",
+      });
+    }
+
+    // Role hierarchy protection
+    const actorRole = (req.user?.role || "admin").toLowerCase();
+    const targetRole = (targetUser.role || "student").toLowerCase();
+
+    if (targetRole === "super_admin") {
+      return res.status(403).json({
+        success: false,
+        message: "সুপার অ্যাডমিন অ্যাকাউন্ট মুছে ফেলার অনুমতি নেই।",
+      });
+    }
+
+    if (targetRole === "admin" && actorRole !== "super_admin") {
+      return res.status(403).json({
+        success: false,
+        message: "অ্যাডমিন অ্যাকাউন্ট মুছে ফেলতে কেবলমাত্র সুপার অ্যাডমিনের অনুমতি প্রয়োজন।",
+      });
+    }
+
+    const result = await usersCollection.deleteOne({ _id: targetUser._id });
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ success: false, message: "ব্যবহারকারী মুছে ফেলা সম্ভব হয়নি।" });
+    }
+
+    await recordAuditLog({
+      actor: req.user,
+      action: "USER_DELETED",
+      target: {
+        type: "user",
+        id: targetId,
+        name: targetUser.name || targetEmail,
+      },
+      details: {
+        deletedEmail: targetUser.email,
+        deletedRole: targetUser.role,
+      },
+      ip: req.ip,
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: `ব্যবহারকারী "${targetUser.name || targetUser.email}" এর অ্যাকাউন্ট স্থায়ীভাবে মুছে ফেলা হয়েছে।`,
+      deletedUserId: targetId,
+    });
+  } catch (error) {
+    console.error("Error deleting user:", error);
+    return res.status(500).json({
+      success: false,
+      message: "ব্যবহারকারী মুছে ফেলতে অভ্যন্তরীণ সার্ভার ত্রুটি হয়েছে।",
+    });
+  }
+}
+
 // Get Audit Logs (Super Admin only)
 async function fetchAuditLogs(req, res) {
   try {
@@ -292,6 +381,7 @@ module.exports = {
   getAllUsers,
   updateUserRole,
   toggleUserStatus,
+  deleteUser,
   fetchAuditLogs,
   uploadUserAvatar,
 };
