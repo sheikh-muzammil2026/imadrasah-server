@@ -4,6 +4,7 @@ const {
   getUsersCollection,
 } = require("../config/db");
 const { recordAuditLog } = require("../services/auditLog.service");
+const { verifyEmailWithMx } = require("../utils/emailVerify");
 
 /**
  * Generate sequential unique Student ID starting from "0401"
@@ -46,7 +47,7 @@ async function generateNextStudentId() {
   return `04${formattedSuffix}`;
 }
 
-// 1. Submit course enrollment request (Student)
+// 1. Submit course enrollment request (Logged-in Student or Guest)
 async function submitEnrollment(req, res) {
   try {
     const enrollmentsCollection = getCourseEnrollmentsCollection();
@@ -54,24 +55,56 @@ async function submitEnrollment(req, res) {
       userId,
       userName,
       userEmail,
+      courseId,
       courseSlug,
       courseTitle,
       phone,
-    } = req.body;
+      fatherName,
+      country,
+      whatsapp,
+      nationality,
+      dateOfBirth,
+      languagesUnderstood,
+      preferredSchedule,
+      preferredDays,
+    } = req.body || {};
 
-    if (!userEmail || !courseSlug) {
+    const cleanName = String(userName || "").trim();
+    const cleanCourseId = courseId ? String(courseId).trim() : "";
+    const cleanCourseSlug = courseSlug ? String(courseSlug).trim() : cleanCourseId;
+
+    if (!cleanName) {
       return res.status(400).json({
         success: false,
-        message: "ব্যবহারকারীর ইমেইল ও কোর্সের তথ্য আবশ্যক।",
+        message: "শিক্ষার্থীর পূর্ণ নাম আবশ্যক।",
       });
     }
 
-    const email = userEmail.toLowerCase().trim();
+    if (!userEmail || (!cleanCourseSlug && !cleanCourseId)) {
+      return res.status(400).json({
+        success: false,
+        message: "শিক্ষার্থীর বৈধ ইমেইল ও কোর্সের তথ্য আবশ্যক।",
+      });
+    }
 
-    // Check if active pending or approved enrollment exists
+    const emailCheck = await verifyEmailWithMx(userEmail);
+    if (!emailCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        message: emailCheck.message || "অনুগ্রহ করে একটি সঠিক ও বৈধ জিমেইল/ইমেইল ঠিকানা দিন।",
+      });
+    }
+
+    const email = emailCheck.normalized;
+
+    // Check if active pending or approved enrollment exists (by courseId OR courseSlug)
+    const courseMatchConditions = [];
+    if (cleanCourseId) courseMatchConditions.push({ courseId: cleanCourseId });
+    if (cleanCourseSlug) courseMatchConditions.push({ courseSlug: cleanCourseSlug });
+
     const existing = await enrollmentsCollection.findOne({
       userEmail: email,
-      courseSlug,
+      $or: courseMatchConditions,
       status: { $in: ["pending", "approved"] },
     });
 
@@ -92,13 +125,25 @@ async function submitEnrollment(req, res) {
       });
     }
 
+    const cleanUserId = userId ? String(userId).trim() : "";
     const enrollmentDoc = {
-      userId: userId || "",
-      userName: userName ? userName.trim() : "শিক্ষার্থী",
+      userId: cleanUserId,
+      isGuest: !cleanUserId,
+      userName: cleanName,
       userEmail: email,
-      phone: phone ? phone.trim() : "",
-      courseSlug: courseSlug.trim(),
-      courseTitle: courseTitle ? courseTitle.trim() : courseSlug,
+      emailVerifiedByMx: true,
+      phone: String(whatsapp || phone || "").trim(),
+      courseId: cleanCourseId || cleanCourseSlug,
+      courseSlug: cleanCourseSlug,
+      courseTitle: courseTitle ? String(courseTitle).trim() : cleanCourseSlug,
+      fatherName: fatherName ? String(fatherName).trim() : "",
+      country: country ? String(country).trim() : "বাংলাদেশ",
+      whatsapp: String(whatsapp || phone || "").trim(),
+      nationality: nationality ? String(nationality).trim() : "বাংলাদেশী",
+      dateOfBirth: dateOfBirth || "",
+      languagesUnderstood: languagesUnderstood ? String(languagesUnderstood).trim() : "বাংলা",
+      preferredSchedule: preferredSchedule ? String(preferredSchedule).trim() : "",
+      preferredDays: preferredDays ? String(preferredDays).trim() : "",
       status: "pending",
       adminFeedback: "",
       appliedAt: new Date(),
@@ -110,8 +155,11 @@ async function submitEnrollment(req, res) {
     res.status(201).json({
       success: true,
       message: "কোর্সে ভর্তির আবেদন সফলভাবে জমা হয়েছে। অ্যাডমিন প্যানেল পর্যালোচনা করে অনুমোদন প্রদান করবে।",
-      enrollmentId: result.insertedId,
-      enrollment: enrollmentDoc,
+      enrollmentId: result.insertedId.toString(),
+      enrollment: {
+        ...enrollmentDoc,
+        _id: result.insertedId.toString(),
+      },
     });
   } catch (error) {
     console.error("Error submitting course enrollment:", error);

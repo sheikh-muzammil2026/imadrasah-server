@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const { getUsersCollection } = require("../config/db");
 const { hashPassword, verifyPassword } = require("../utils/auth");
+const { verifyEmailWithMx } = require("../utils/emailVerify");
 const { ObjectId } = require("mongodb");
 
 /**
@@ -88,8 +89,18 @@ router.post("/login", async (req, res) => {
       });
     }
 
+    const emailCheck = await verifyEmailWithMx(email);
+    if (!emailCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        message:
+          emailCheck.message ||
+          "অনুগ্রহ করে একটি সঠিক ও বৈধ জিমেইল/ইমেইল ঠিকানা দিন।",
+      });
+    }
+
     const usersCollection = getUsersCollection();
-    const normalizedEmail = email.toLowerCase().trim();
+    const normalizedEmail = emailCheck.normalized;
 
     const user = await usersCollection.findOne({ email: normalizedEmail });
     if (!user || !verifyPassword(password, user.password)) {
