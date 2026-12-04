@@ -290,7 +290,7 @@ async function getConversations(req, res) {
 
 /**
  * POST /api/messages/conversations
- * Finds or creates a 1-on-1 direct conversation thread between caller and recipient.
+ * Finds or creates a 1-to-1 direct conversation thread between caller and recipient.
  * Enforces Super Admin contact approval policy.
  */
 async function getOrCreateConversation(req, res) {
@@ -728,7 +728,7 @@ async function listContactPermissions(req, res) {
 
 /**
  * POST /api/messages/admin/permissions
- * Super Admin Endpoint: Grant 1-on-1 messaging permission between User A and User B
+ * Super Admin Endpoint: Grant 1-to-1 messaging permission between User A and User B
  */
 async function grantContactPermission(req, res) {
   try {

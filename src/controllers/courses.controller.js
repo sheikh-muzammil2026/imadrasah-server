@@ -29,18 +29,20 @@ function extractHourlyRate(doc) {
 
 function normalizeCourseModes(rawModes, fallbackLabel) {
   if (Array.isArray(rawModes) && rawModes.length > 0) {
-    return rawModes.map((m) => String(m).trim()).filter(Boolean);
+    return rawModes
+      .map((m) => String(m).trim().replace(/১-অন-১/g, "১-টু-১").replace(/1-on-1/gi, "1-to-1"))
+      .filter(Boolean);
   }
   if (typeof rawModes === "string" && rawModes.trim()) {
     return rawModes
       .split(",")
-      .map((m) => m.trim())
+      .map((m) => m.trim().replace(/১-অন-১/g, "১-টু-১").replace(/1-on-1/gi, "1-to-1"))
       .filter(Boolean);
   }
   if (fallbackLabel && /গ্রুপ|group/i.test(fallbackLabel)) {
-    return ["১-অন-১ প্রাইভেট ক্লাস", "গ্রুপ ব্যাচ"];
+    return ["১-টু-১ প্রাইভেট ক্লাস", "গ্রুপ ব্যাচ"];
   }
-  return ["১-অন-১ প্রাইভেট ক্লাস"];
+  return ["১-টু-১ প্রাইভেট ক্লাস"];
 }
 
 const PUBLISHED_FILTER = {
@@ -99,7 +101,7 @@ function normalizeCourse(doc) {
   const features = Array.isArray(doc.features) && doc.features.length > 0
     ? doc.features
     : [
-        "৪৫ মিনিটের সরাসরি ইন্টারঅ্যাক্টিভ ১-অন-১ লাইভ ক্লাস",
+        "৪৫ মিনিটের সরাসরি ইন্টারঅ্যাক্টিভ ১-টু-১ লাইভ ক্লাস",
         "অভিজ্ঞ ও আন্তর্জাতিক সনদপ্রাপ্ত উস্তাদদের তত্ত্বাবধান",
         "পুরুষ ও মহিলা শিক্ষার্থীদের জন্য সম্পূর্ণ স্বতন্ত্র ব্যাচ",
         "কোর্স শেষে ভেরিফাইড ডিজিটাল সার্টিফিকেট",
@@ -371,7 +373,7 @@ async function createCourse(req, res) {
           .map((f) => f.trim())
           .filter(Boolean)
       : [
-          "৪৫ মিনিটের সরাসরি ইন্টারঅ্যাক্টিভ ১-অন-১ লাইভ ক্লাস",
+          "৪৫ মিনিটের সরাসরি ইন্টারঅ্যাক্টিভ ১-টু-১ লাইভ ক্লাস",
           "ডিজিটাল কালার-কোডেড শিট ও পিডিএফ সহায়িকা",
           "নারী ও পুরুষ শিক্ষার্থীদের জন্য সম্পূর্ণ স্বতন্ত্র ব্যাচ",
           "কোর্স সমাপনী মূল্যায়ন ও ভেরিফাইড সার্টিফিকেট",
