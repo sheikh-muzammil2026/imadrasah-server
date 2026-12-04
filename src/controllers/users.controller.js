@@ -7,6 +7,7 @@ const {
   getCourseEnrollmentsCollection,
   getTeacherApplicationsCollection,
   getTeacherStudentAssignmentsCollection,
+  getContactPermissionsCollection,
 } = require("../config/db");
 const { recordAuditLog, getAuditLogs } = require("../services/auditLog.service");
 const { getCloudinaryConfig, uploadToCloudinary } = require("../utils/cloudinary");
@@ -462,9 +463,66 @@ async function deleteUser(req, res) {
       return res.status(404).json({ success: false, message: "ব্যবহারকারী মুছে ফেলা সম্ভব হয়নি।" });
     }
 
+    const cleanup = {
+      deletedApplications: 0,
+      deletedAssignments: 0,
+      deletedContactPermissions: 0,
+    };
+
+    const escapedEmail = targetEmail
+      ? targetEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      : "";
+
+    // Clean up stale contact_permissions for the deleted user
+    try {
+      const permRes = await getContactPermissionsCollection().deleteMany({
+        $or: [{ userAId: targetId }, { userBId: targetId }],
+      });
+      cleanup.deletedContactPermissions = permRes?.deletedCount || 0;
+    } catch (err) {
+      console.warn("Contact permissions cleanup warning:", err?.message || err);
+    }
+
+    // Teacher-specific permanent cleanup (applications + batch/1-to-1 assignments)
+    if (targetRole === "teacher") {
+      try {
+        const appOr = [];
+        if (targetEmail) {
+          appOr.push({ email: targetEmail });
+          appOr.push({ email: { $regex: `^${escapedEmail}$`, $options: "i" } });
+        }
+        if (targetUser.teacherId) {
+          appOr.push({ teacherId: String(targetUser.teacherId).trim() });
+        }
+        if (appOr.length > 0) {
+          const appRes = await getTeacherApplicationsCollection().deleteMany({ $or: appOr });
+          cleanup.deletedApplications = appRes?.deletedCount || 0;
+        }
+      } catch (err) {
+        console.warn("Teacher application cleanup warning:", err?.message || err);
+      }
+
+      try {
+        const assignOr = [{ teacherId: targetId }];
+        if (targetUser.teacherId) {
+          assignOr.push({ teacherId: String(targetUser.teacherId).trim() });
+        }
+        if (targetEmail) {
+          assignOr.push({ teacherEmail: targetEmail });
+          assignOr.push({ teacherEmail: { $regex: `^${escapedEmail}$`, $options: "i" } });
+        }
+        const assignRes = await getTeacherStudentAssignmentsCollection().deleteMany({
+          $or: assignOr,
+        });
+        cleanup.deletedAssignments = assignRes?.deletedCount || 0;
+      } catch (err) {
+        console.warn("Teacher assignment cleanup warning:", err?.message || err);
+      }
+    }
+
     await recordAuditLog({
       actor: req.user,
-      action: "USER_DELETED",
+      action: targetRole === "teacher" ? "TEACHER_DELETED" : "USER_DELETED",
       target: {
         type: "user",
         id: targetId,
@@ -473,14 +531,20 @@ async function deleteUser(req, res) {
       details: {
         deletedEmail: targetUser.email,
         deletedRole: targetUser.role,
+        teacherId: targetUser.teacherId || null,
+        cleanup,
       },
       ip: req.ip,
     }).catch(() => {});
 
     return res.json({
       success: true,
-      message: `ব্যবহারকারী "${targetUser.name || targetUser.email}" এর অ্যাকাউন্ট স্থায়ীভাবে মুছে ফেলা হয়েছে।`,
+      message:
+        targetRole === "teacher"
+          ? `শিক্ষক "${targetUser.name || targetUser.email}" এবং সংশ্লিষ্ট সকল ব্যাচ ও আবেদন তথ্য স্থায়ীভাবে মুছে ফেলা হয়েছে।`
+          : `ব্যবহারকারী "${targetUser.name || targetUser.email}" এর অ্যাকাউন্ট স্থায়ীভাবে মুছে ফেলা হয়েছে।`,
       deletedUserId: targetId,
+      cleanup,
     });
   } catch (error) {
     console.error("Error deleting user:", error);

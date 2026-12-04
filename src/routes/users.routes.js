@@ -26,6 +26,7 @@ router.get("/users/:id", authenticate, getUserById);
 router.patch("/users/:id/role", authenticate, requireAdmin, updateUserRole);
 router.patch("/users/:id/status", authenticate, requireAdmin, toggleUserStatus);
 router.delete("/users/:id", authenticate, requireAdmin, deleteUser);
+router.delete("/:id", authenticate, requireAdmin, deleteUser);
 router.get("/audit-logs", authenticate, requireSuperAdmin, fetchAuditLogs);
 
 // Forward /api/users/register and /api/users/login to auth router

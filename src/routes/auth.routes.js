@@ -410,11 +410,18 @@ router.post("/send-register-otp", async (req, res) => {
     return res.json({
       success: true,
       message: "আপনার ইমেইলে ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হয়েছে।",
-      simulated: Boolean(mailRes?.simulated),
+      messageId: mailRes?.messageId || null,
     });
   } catch (error) {
     console.error("POST /send-register-otp error:", error);
-    return res.status(500).json({ success: false, message: "ওটিপি পাঠাতে সমস্যা হয়েছে।" });
+    const status = error?.code === "SMTP_NOT_CONFIGURED" ? 503 : 500;
+    return res.status(status).json({
+      success: false,
+      message:
+        error?.code === "SMTP_NOT_CONFIGURED"
+          ? error.message
+          : "ইমেইলে ওটিপি পাঠানো সম্ভব হয়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    });
   }
 });
 
@@ -461,11 +468,18 @@ router.post("/forgot-password", async (req, res) => {
     return res.json({
       success: true,
       message: "আপনার ইমেইলে ৬ ডিজিটের পাসওয়ার্ড রিসেট কোড পাঠানো হয়েছে।",
-      simulated: Boolean(mailRes?.simulated),
+      messageId: mailRes?.messageId || null,
     });
   } catch (error) {
     console.error("POST /forgot-password error:", error);
-    return res.status(500).json({ success: false, message: "রিসেট কোড পাঠাতে সমস্যা হয়েছে।" });
+    const status = error?.code === "SMTP_NOT_CONFIGURED" ? 503 : 500;
+    return res.status(status).json({
+      success: false,
+      message:
+        error?.code === "SMTP_NOT_CONFIGURED"
+          ? error.message
+          : "ইমেইলে রিসেট কোড পাঠানো সম্ভব হয়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    });
   }
 });
 
@@ -563,11 +577,18 @@ router.post("/request-email-change", async (req, res) => {
     return res.json({
       success: true,
       message: "নতুন ইমেইল ঠিকানায় ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হয়েছে।",
-      simulated: Boolean(mailRes?.simulated),
+      messageId: mailRes?.messageId || null,
     });
   } catch (error) {
     console.error("POST /request-email-change error:", error);
-    return res.status(500).json({ success: false, message: "ভেরিফিকেশন কোড পাঠাতে সমস্যা হয়েছে।" });
+    const status = error?.code === "SMTP_NOT_CONFIGURED" ? 503 : 500;
+    return res.status(status).json({
+      success: false,
+      message:
+        error?.code === "SMTP_NOT_CONFIGURED"
+          ? error.message
+          : "নতুন ইমেইলে ভেরিফিকেশন কোড পাঠানো সম্ভব হয়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    });
   }
 });
 

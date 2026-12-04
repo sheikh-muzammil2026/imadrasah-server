@@ -6,22 +6,46 @@ const INSTITUTE_SHORT_BN = "কুরআন কানন";
 const CONTACT_EMAIL = "kurankanan@gmail.com";
 const CONTACT_WHATSAPP = "+8801767911188";
 
-function createTransporter() {
-  const host = process.env.SMTP_HOST || "smtp.gmail.com";
+function getSmtpConfig() {
+  const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
   const port = Number(process.env.SMTP_PORT) || 465;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+  const user = String(process.env.SMTP_USER || "").trim();
+  // Strip accidental spaces copied from Google App Passwords (e.g., "abcd efgh ijkl mnop")
+  const pass = String(process.env.SMTP_PASS || "").replace(/\s+/g, "").trim();
+  const fromAddress =
+    String(process.env.SMTP_FROM || "").trim() ||
+    (user ? `"${INSTITUTE_NAME_EN}" <${user}>` : `"${INSTITUTE_NAME_EN}" <${CONTACT_EMAIL}>`);
+
+  return { host, port, user, pass, fromAddress };
+}
+
+function createTransporter() {
+  const { host, port, user, pass } = getSmtpConfig();
 
   if (!user || !pass) {
-    return null;
+    const err = new Error(
+      "ইমেইল সার্ভার (SMTP_USER / SMTP_PASS) কনফিগার করা হয়নি। অনুগ্রহ করে সার্ভারের .env ফাইল যাচাই করুন।"
+    );
+    err.code = "SMTP_NOT_CONFIGURED";
+    throw err;
   }
 
   return nodemailer.createTransport({
     host,
     port,
     secure: port === 465,
+    requireTLS: port === 587,
     auth: { user, pass },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
   });
+}
+
+async function verifySmtpConnection() {
+  const transporter = createTransporter();
+  await transporter.verify();
+  return { success: true };
 }
 
 function buildOtpHtml({ title, greeting, bodyText, otp, expiryText }) {
@@ -69,29 +93,29 @@ function buildOtpHtml({ title, greeting, bodyText, otp, expiryText }) {
   `;
 }
 
-async function sendMailOrSimulate({ toEmail, subject, html, otp, label }) {
-  const fromAddress =
-    process.env.SMTP_FROM || `"${INSTITUTE_NAME_EN}" <${CONTACT_EMAIL}>`;
+async function sendRealMail({ toEmail, subject, html, text, label }) {
+  const { fromAddress } = getSmtpConfig();
   const transporter = createTransporter();
 
-  if (!transporter) {
-    console.log(
-      `\n=========================================\n[EXPRESS MAILER DEV MODE - NO SMTP]\nLabel: ${label}\nTo: ${toEmail}\nOTP Code: ${otp}\n=========================================\n`
-    );
-    return {
-      success: true,
-      simulated: true,
-      message: "SMTP কনফিগার না থাকায় ডেভেলপমেন্ট মোডে লগ করা হয়েছে।",
-    };
+  try {
+    const info = await transporter.sendMail({
+      from: fromAddress,
+      to: toEmail,
+      subject,
+      html,
+      text,
+    });
+    return { success: true, simulated: false, messageId: info.messageId };
+  } catch (error) {
+    console.error(`[EXPRESS MAILER ERROR] (${label}) to ${toEmail}:`, {
+      code: error?.code,
+      responseCode: error?.responseCode,
+      command: error?.command,
+      response: error?.response,
+      message: error?.message,
+    });
+    throw error;
   }
-
-  const info = await transporter.sendMail({
-    from: fromAddress,
-    to: toEmail,
-    subject,
-    html,
-  });
-  return { success: true, messageId: info.messageId };
 }
 
 async function sendOtpEmail({ toEmail, otp, userName }) {
@@ -103,11 +127,11 @@ async function sendOtpEmail({ toEmail, otp, userName }) {
     otp,
     expiryText: "এই কোডটি পরবর্তী ১৫ মিনিটের জন্য কার্যকর থাকবে",
   });
-  return sendMailOrSimulate({
+  return sendRealMail({
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] আপনার ভেরিফিকেশন কোড: ${otp}`,
     html,
-    otp,
+    text: `আপনার ইমেইল পরিবর্তনের ভেরিফিকেশন কোড (OTP): ${otp} (মেয়াদ: ১৫ মিনিট)।`,
     label: "Email Change OTP",
   });
 }
@@ -121,11 +145,11 @@ async function sendPasswordResetEmail({ toEmail, otp, userName }) {
     otp,
     expiryText: "মেয়াদ: ১৫ মিনিট",
   });
-  return sendMailOrSimulate({
+  return sendRealMail({
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] পাসওয়ার্ড রিসেট কোড: ${otp}`,
     html,
-    otp,
+    text: `আপনার পাসওয়ার্ড রিসেট ভেরিফিকেশন কোড (OTP): ${otp} (মেয়াদ: ১৫ মিনিট)।`,
     label: "Password Reset OTP",
   });
 }
@@ -140,11 +164,11 @@ async function sendEnrollmentOtpEmail({ toEmail, otp, userName, courseTitle }) {
     otp,
     expiryText: "এই কোডটি পরবর্তী ১০ মিনিটের জন্য কার্যকর থাকবে",
   });
-  return sendMailOrSimulate({
+  return sendRealMail({
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] কোর্স ভর্তি যাচাইকরণ কোড: ${otp}`,
     html,
-    otp,
+    text: `আপনার কোর্স ভর্তি যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)।`,
     label: "Enrollment OTP",
   });
 }
@@ -158,11 +182,11 @@ async function sendRegisterOtpEmail({ toEmail, otp, userName }) {
     otp,
     expiryText: "এই কোডটি পরবর্তী ১০ মিনিটের জন্য কার্যকর থাকবে",
   });
-  return sendMailOrSimulate({
+  return sendRealMail({
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] নিবন্ধন যাচাইকরণ কোড: ${otp}`,
     html,
-    otp,
+    text: `আপনার নতুন অ্যাকাউন্ট নিবন্ধন যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)।`,
     label: "Register OTP",
   });
 }
@@ -176,16 +200,17 @@ async function sendTeacherApplicationOtpEmail({ toEmail, otp, userName }) {
     otp,
     expiryText: "এই কোডটি পরবর্তী ১০ মিনিটের জন্য কার্যকর থাকবে",
   });
-  return sendMailOrSimulate({
+  return sendRealMail({
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] শিক্ষক আবেদন যাচাইকরণ কোড: ${otp}`,
     html,
-    otp,
+    text: `আপনার শিক্ষক আবেদন যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)।`,
     label: "Teacher Application OTP",
   });
 }
 
 module.exports = {
+  verifySmtpConnection,
   sendOtpEmail,
   sendPasswordResetEmail,
   sendEnrollmentOtpEmail,

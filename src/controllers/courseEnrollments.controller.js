@@ -104,13 +104,17 @@ async function sendEnrollmentOtp(req, res) {
     return res.json({
       success: true,
       message: "আপনার ইমেইলে ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হয়েছে।",
-      simulated: Boolean(mailRes?.simulated),
+      messageId: mailRes?.messageId || null,
     });
   } catch (error) {
     console.error("sendEnrollmentOtp error:", error);
-    return res.status(500).json({
+    const status = error?.code === "SMTP_NOT_CONFIGURED" ? 503 : 500;
+    return res.status(status).json({
       success: false,
-      message: "ভেরিফিকেশন কোড পাঠাতে সমস্যা হয়েছে।",
+      message:
+        error?.code === "SMTP_NOT_CONFIGURED"
+          ? error.message
+          : "ইমেইলে ভেরিফিকেশন কোড পাঠানো সম্ভব হয়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
     });
   }
 }
@@ -520,9 +524,8 @@ async function approveEnrollment(req, res) {
     const { id } = req.params;
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const enrollment = await enrollmentsCollection.findOne(query, {
-      projection: { passwordHash: 0 },
-    });
+    // Must include passwordHash here so newly approved student accounts receive their submitted password
+    const enrollment = await enrollmentsCollection.findOne(query);
 
     if (!enrollment) {
       return res.status(404).json({ success: false, message: "আবেদনটি খুঁজে পাওয়া যায়নি।" });

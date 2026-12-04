@@ -1,6 +1,7 @@
 const path = require("path");
 const dotenv = require("dotenv");
-dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, ".env") });
+dotenv.config(); // fallback to cwd if needed
 
 const express = require("express");
 const cors = require("cors");
