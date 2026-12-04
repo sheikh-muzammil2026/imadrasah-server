@@ -73,7 +73,7 @@ async function getContacts(req, res) {
     if (currentUserRole === "super_admin") {
       const query = {
         _id: { $ne: ObjectId.isValid(currentUserId) ? new ObjectId(currentUserId) : currentUserId },
-        status: { $ne: "suspended" },
+        status: { $nin: ["inactive", "suspended"] },
       };
 
       if (role && role !== "all") {
@@ -142,7 +142,7 @@ async function getContacts(req, res) {
 
     const query = {
       $or: [{ _id: { $in: objectIds } }, { id: { $in: stringIds } }],
-      status: { $ne: "suspended" },
+      status: { $nin: ["inactive", "suspended"] },
     };
 
     if (role && role !== "all") {
@@ -1014,6 +1014,23 @@ async function toggleMessageReaction(req, res) {
   }
 }
 
+/**
+ * POST /api/messages/heartbeat
+ * Updates user's lastActiveAt timestamp for online presence tracking.
+ */
+async function updateHeartbeat(req, res) {
+  try {
+    const usersCollection = getUsersCollection();
+    const uid = req.user.id;
+    const query = ObjectId.isValid(uid) ? { _id: new ObjectId(uid) } : { _id: uid };
+    await usersCollection.updateOne(query, { $set: { lastActiveAt: new Date() } });
+    return res.json({ success: true, timestamp: new Date().toISOString() });
+  } catch (error) {
+    console.error("POST /api/messages/heartbeat error:", error);
+    return res.status(500).json({ success: false });
+  }
+}
+
 module.exports = {
   initMessagingIndexes,
   hasContactPermission,
@@ -1027,4 +1044,5 @@ module.exports = {
   listContactPermissions,
   grantContactPermission,
   revokeContactPermission,
+  updateHeartbeat,
 };

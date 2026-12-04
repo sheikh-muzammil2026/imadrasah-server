@@ -2,14 +2,22 @@ const { ObjectId } = require("mongodb");
 const {
   getTeacherApplicationsCollection,
   getUsersCollection,
+  getEmailOtpsCollection,
+  initEmailOtpsTTLIndex,
   getDB,
 } = require("../config/db");
 const { recordAuditLog } = require("../services/auditLog.service");
+const { hashPassword } = require("../utils/auth");
+const { verifyEmailWithMx } = require("../utils/emailVerify");
+const { generateSixDigitOtp, hashOtpCode, verifyOtpHash } = require("../utils/otp");
+const { sendTeacherApplicationOtpEmail } = require("../utils/mailer");
 const {
   getCloudinaryConfig,
   uploadToCloudinary,
   destroyFromCloudinary,
 } = require("../utils/cloudinary");
+
+const TEACHER_APP_OTP_PURPOSE = "teacher_application";
 
 const MAX_CV_BYTES = 5 * 1024 * 1024; // 5MB
 const MAX_CV_DATA_URI_LENGTH = 7.5 * 1024 * 1024; // ~5MB binary in base64
@@ -228,7 +236,107 @@ async function generateNextTeacherId() {
   return `02${formattedSuffix}`;
 }
 
-// 1. Submit teacher application (Public)
+// 0b. Send 6-digit Email OTP for Teacher Application verification (Public)
+async function sendTeacherApplicationOtp(req, res) {
+  try {
+    const { email, name } = req.body || {};
+    if (!email) {
+      return res.status(400).json({ success: false, message: "ইমেইল ঠিকানা আবশ্যক।" });
+    }
+
+    const emailCheck = await verifyEmailWithMx(email);
+    if (!emailCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        message: emailCheck.message || "অনুগ্রহ করে একটি সঠিক ও বৈধ ইমেইল ঠিকানা দিন।",
+      });
+    }
+
+    const normalizedEmail = emailCheck.normalized;
+
+    const [existingPendingApp, existingTeacherUser] = await Promise.all([
+      getTeacherApplicationsCollection().findOne({
+        email: normalizedEmail,
+        status: "pending",
+      }),
+      getUsersCollection().findOne({
+        email: normalizedEmail,
+        role: "teacher",
+      }),
+    ]);
+
+    if (existingTeacherUser) {
+      return res.status(409).json({
+        success: false,
+        message: "এই ইমেইল দিয়ে ইতোমধ্যে একজন শিক্ষক নিবন্ধিত রয়েছেন। অনুগ্রহ করে লগইন করুন।",
+      });
+    }
+
+    if (existingPendingApp) {
+      return res.status(409).json({
+        success: false,
+        message: "এই ইমেইল দিয়ে আপনার একটি শিক্ষক আবেদন ইতোমধ্যেই অ্যাডমিনের পর্যালোচনাধীন রয়েছে।",
+      });
+    }
+
+    await initEmailOtpsTTLIndex();
+    const otpsCol = getEmailOtpsCollection();
+    const recent = await otpsCol.findOne({
+      email: normalizedEmail,
+      purpose: TEACHER_APP_OTP_PURPOSE,
+    });
+    if (recent && recent.lastSentAt && Date.now() - new Date(recent.lastSentAt).getTime() < 45000) {
+      const retryAfterSeconds = Math.ceil((45000 - (Date.now() - new Date(recent.lastSentAt).getTime())) / 1000);
+      return res.status(429).json({
+        success: false,
+        retryAfterSeconds,
+        message: "অনুগ্রহ করে পুনরায় কোড পাঠানোর আগে কিছুক্ষণ অপেক্ষা করুন।",
+      });
+    }
+
+    const otp = generateSixDigitOtp();
+    const otpHash = hashOtpCode(normalizedEmail, otp, TEACHER_APP_OTP_PURPOSE);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000);
+
+    await otpsCol.updateOne(
+      { email: normalizedEmail, purpose: TEACHER_APP_OTP_PURPOSE },
+      {
+        $set: {
+          email: normalizedEmail,
+          purpose: TEACHER_APP_OTP_PURPOSE,
+          otpHash,
+          attempts: 0,
+          expiresAt,
+          lastSentAt: now,
+          updatedAt: now,
+        },
+        $setOnInsert: { createdAt: now },
+      },
+      { upsert: true }
+    );
+
+    const mailRes = await sendTeacherApplicationOtpEmail({
+      toEmail: normalizedEmail,
+      otp,
+      userName: name || "",
+    });
+
+    return res.json({
+      success: true,
+      message: "আপনার ইমেইলে ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হয়েছে।",
+      simulated: Boolean(mailRes?.simulated),
+    });
+  } catch (error) {
+    console.error("sendTeacherApplicationOtp error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "ভেরিফিকেশন কোড পাঠাতে সমস্যা হয়েছে।",
+    });
+  }
+}
+
+// 1. Submit teacher application (Public — Requires verified Email OTP & Password)
 async function submitApplication(req, res) {
   try {
     const applicationsCollection = getTeacherApplicationsCollection();
@@ -240,6 +348,9 @@ async function submitApplication(req, res) {
       phone,
       phoneNumber,
       email,
+      password,
+      otp,
+      otpCode,
       nationality,
       countryOfResidence,
       countryOther,
@@ -284,6 +395,81 @@ async function submitApplication(req, res) {
       });
     }
 
+    const emailCheck = await verifyEmailWithMx(email);
+    if (!emailCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        message: emailCheck.message || "অনুগ্রহ করে একটি সঠিক ও বৈধ ইমেইল ঠিকানা দিন।",
+      });
+    }
+    const normalizedEmail = emailCheck.normalized;
+
+    const existingPending = await applicationsCollection.findOne({
+      email: normalizedEmail,
+      status: "pending",
+    });
+    if (existingPending) {
+      return res.status(409).json({
+        success: false,
+        message: "এই ইমেইল দিয়ে আপনার একটি আবেদন ইতোমধ্যেই অ্যাডমিনের পর্যালোচনাধীন রয়েছে।",
+      });
+    }
+
+    // Validate password for automatic teacher account creation upon Admin approval
+    const usersCollection = getUsersCollection();
+    const existingAccount = await usersCollection.findOne({ email: normalizedEmail });
+    const rawPassword = typeof password === "string" ? password : "";
+    let passwordHash = null;
+
+    if (rawPassword) {
+      if (rawPassword.length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: "অ্যাকাউন্টের পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।",
+        });
+      }
+      passwordHash = hashPassword(rawPassword);
+    } else if (!existingAccount) {
+      return res.status(400).json({
+        success: false,
+        message: "শিক্ষক অ্যাকাউন্ট তৈরির জন্য কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড প্রদান করুন।",
+      });
+    }
+
+    // Enforce 6-digit Email OTP verification before saving application
+    const suppliedOtp = String(otp || otpCode || "").trim();
+    if (!suppliedOtp || suppliedOtp.length !== 6) {
+      return res.status(400).json({
+        success: false,
+        requiresOtp: true,
+        message: "আবেদন জমা দেওয়ার আগে অনুগ্রহ করে ইমেইলে পাঠানো ৬ ডিজিটের ভেরিফিকেশন কোড দিন।",
+      });
+    }
+
+    await initEmailOtpsTTLIndex();
+    const otpsCol = getEmailOtpsCollection();
+    const otpRecord = await otpsCol.findOne({
+      email: normalizedEmail,
+      purpose: TEACHER_APP_OTP_PURPOSE,
+    });
+
+    if (!otpRecord || (otpRecord.expiresAt && new Date(otpRecord.expiresAt) < new Date())) {
+      return res.status(400).json({
+        success: false,
+        message: "ভেরিফিকেশন কোডের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন কোড পাঠান।",
+      });
+    }
+
+    if (!verifyOtpHash(normalizedEmail, suppliedOtp, TEACHER_APP_OTP_PURPOSE, otpRecord.otpHash)) {
+      await otpsCol.updateOne({ _id: otpRecord._id }, { $inc: { attempts: 1 } });
+      return res.status(400).json({
+        success: false,
+        message: "ভুল ভেরিফিকেশন কোড। অনুগ্রহ করে সঠিক ৬ ডিজিটের কোড দিন।",
+      });
+    }
+
+    await otpsCol.deleteOne({ _id: otpRecord._id });
+
     const resolvedCvUrl = String(cvUrl || bioOrCvLink || "").trim();
     const isUploadedCv = cvType === "pdf" || cvType === "upload" || cvType === "file";
     const resolvedCvType = isUploadedCv ? "upload" : resolvedCvUrl ? "drive" : "drive";
@@ -300,7 +486,10 @@ async function submitApplication(req, res) {
       countryCode: countryCode ? countryCode.trim() : null,
       phone: fullPhone,
       phoneNumber: phoneNumber ? phoneNumber.trim() : fullPhone,
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
+      emailVerified: true,
+      verifiedAt: new Date(),
+      ...(passwordHash ? { passwordHash } : {}),
       nationality: nationality ? nationality.trim() : "",
       countryOfResidence: resolvedCountry,
       countryOther: countryOther ? countryOther.trim() : null,
@@ -342,12 +531,15 @@ async function submitApplication(req, res) {
     };
 
     const result = await applicationsCollection.insertOne(applicationDoc);
+    const safeApplication = { ...applicationDoc, _id: String(result.insertedId) };
+    delete safeApplication.passwordHash;
 
     res.status(201).json({
       success: true,
-      message: "আপনার শিক্ষক আবেদনটি সফলভাবে গৃহীত হয়েছে। অ্যাডমিন প্যানেল পর্যালোচনা করে দ্রুত যোগাযোগ করবে।",
+      message:
+        "আপনার শিক্ষক আবেদনটি সফলভাবে গৃহীত হয়েছে। অ্যাডমিন অনুমোদন করার পর আপনি আপনার ইমেইল ও পাসওয়ার্ড দিয়ে শিক্ষক প্যানেলে লগইন করতে পারবেন।",
       applicationId: result.insertedId,
-      application: applicationDoc,
+      application: safeApplication,
     });
   } catch (error) {
     console.error("Error submitting teacher application:", error);
@@ -377,7 +569,7 @@ async function getAllApplications(req, res) {
     }
 
     const applications = await applicationsCollection
-      .find(query)
+      .find(query, { projection: { passwordHash: 0 } })
       .sort({ createdAt: -1 })
       .toArray();
 
@@ -399,7 +591,9 @@ async function getApplicationById(req, res) {
     const { id } = req.params;
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const application = await applicationsCollection.findOne(query);
+    const application = await applicationsCollection.findOne(query, {
+      projection: { passwordHash: 0 },
+    });
 
     if (!application) {
       return res.status(404).json({ success: false, message: "Application not found" });
@@ -420,7 +614,9 @@ async function approveApplication(req, res) {
     const { id } = req.params;
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const application = await applicationsCollection.findOne(query);
+    const application = await applicationsCollection.findOne(query, {
+      projection: { passwordHash: 0 },
+    });
 
     if (!application) {
       return res.status(404).json({ success: false, message: "আবেদনটি খুঁজে পাওয়া যায়নি।" });
@@ -442,34 +638,47 @@ async function approveApplication(req, res) {
       },
     });
 
-    // 2. Link or create user in MongoDB user collection with role: "teacher"
+    // 2. Link or auto-create active teacher user in MongoDB users collection with passwordHash
     const userEmail = application.email.toLowerCase().trim();
     const existingUser = await usersCollection.findOne({ email: userEmail });
 
     if (existingUser) {
-      await usersCollection.updateOne(
-        { _id: existingUser._id },
-        {
-          $set: {
-            role: "teacher",
-            teacherId,
-            department: application.department,
-            phone: application.phone || existingUser.phone,
-            qualification: application.qualification,
-            updatedAt: new Date(),
-          },
-        }
-      );
+      const updatePatch = {
+        role:
+          existingUser.role === "admin" || existingUser.role === "super_admin"
+            ? existingUser.role
+            : "teacher",
+        status: existingUser.status === "suspended" ? "suspended" : "active",
+        teacherId,
+        department: application.department,
+        phone: application.phone || existingUser.phone,
+        qualification: application.qualification,
+        country: application.countryOfResidence || existingUser.country || "",
+        image: application.photoUrl || existingUser.image || null,
+        emailVerified: true,
+        updatedAt: new Date(),
+      };
+      if (!existingUser.password && application.passwordHash) {
+        updatePatch.password = application.passwordHash;
+      }
+
+      await usersCollection.updateOne({ _id: existingUser._id }, { $set: updatePatch });
     } else {
       await usersCollection.insertOne({
         name: application.name,
         email: userEmail,
+        ...(application.passwordHash ? { password: application.passwordHash } : {}),
         role: "teacher",
+        status: "active",
         teacherId,
         department: application.department,
-        phone: application.phone,
-        qualification: application.qualification,
+        designation: application.department ? `শিক্ষক (${application.department})` : "শিক্ষক",
+        phone: application.phone || "",
+        qualification: application.qualification || "",
+        country: application.countryOfResidence || "",
+        image: application.photoUrl || null,
         emailVerified: true,
+        authProvider: "credentials",
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -513,7 +722,9 @@ async function rejectApplication(req, res) {
     const reason = rejectionReason || feedback || "অভিজ্ঞতা বা যোগ্যতার শর্ত পূরণ না হওয়ায়";
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const application = await applicationsCollection.findOne(query);
+    const application = await applicationsCollection.findOne(query, {
+      projection: { passwordHash: 0 },
+    });
 
     if (!application) {
       return res.status(404).json({ success: false, message: "আবেদনটি খুঁজে পাওয়া যায়নি।" });
@@ -593,6 +804,7 @@ module.exports = {
   uploadTeacherCv,
   uploadTeacherPhoto,
   uploadTeacherCertificate,
+  sendTeacherApplicationOtp,
   submitApplication,
   getAllApplications,
   getApplicationById,

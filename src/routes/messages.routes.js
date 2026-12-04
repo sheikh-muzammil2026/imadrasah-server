@@ -11,6 +11,7 @@ const {
   listContactPermissions,
   grantContactPermission,
   revokeContactPermission,
+  updateHeartbeat,
 } = require("../controllers/messages.controller");
 const { authenticate } = require("../middleware/auth.middleware");
 const { requireSuperAdmin } = require("../middleware/rbac.middleware");
@@ -21,6 +22,7 @@ router.post("/admin/permissions", authenticate, requireSuperAdmin, grantContactP
 router.delete("/admin/permissions/:permissionId", authenticate, requireSuperAdmin, revokeContactPermission);
 
 // 2. Standard Authenticated Messaging Endpoints
+router.post("/heartbeat", authenticate, updateHeartbeat);
 router.get("/contacts", authenticate, getContacts);
 router.get("/conversations", authenticate, getConversations);
 router.post("/conversations", authenticate, getOrCreateConversation);

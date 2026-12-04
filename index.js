@@ -20,12 +20,18 @@ const galleryRoutes = require("./src/routes/gallery.routes");
 const messagesRoutes = require("./src/routes/messages.routes");
 const teacherLeavesRoutes = require("./src/routes/teacherLeaves.routes");
 const financeRoutes = require("./src/routes/finance.routes");
+const monthlyReportsRoutes = require("./src/routes/monthlyReports.routes");
+const teacherStudentAssignmentsRoutes = require("./src/routes/teacherStudentAssignments.routes");
+const { getTeacherAttendance, saveTeacherAttendance } = require("./src/controllers/teacher.controller");
+const { authenticate } = require("./src/middleware/auth.middleware");
+const { requireTeacher } = require("./src/middleware/rbac.middleware");
+const { verifyEmailWithMx } = require("./src/utils/emailVerify");
 
 const app = express();
 const port = process.env.PORT || 8000;
 
 // Middleware
-app.use(cors());
+app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: "15mb" }));
 
 // Root healthcheck
@@ -49,6 +55,26 @@ app.use("/api/gallery", galleryRoutes);
 app.use("/api/messages", messagesRoutes);
 app.use("/api/teacher-leaves", teacherLeavesRoutes);
 app.use("/api/finance", financeRoutes);
+app.use("/api/monthly-reports", monthlyReportsRoutes);
+app.use("/api/teacher-student-assignments", teacherStudentAssignmentsRoutes);
+app.get("/api/teacher-attendance", authenticate, getTeacherAttendance);
+app.post("/api/teacher-attendance", authenticate, requireTeacher, saveTeacherAttendance);
+app.post("/api/verify-email", async (req, res) => {
+  try {
+    const check = await verifyEmailWithMx(req.body?.email || "");
+    return res.status(check.isValid ? 200 : 400).json({
+      success: check.isValid,
+      isValid: check.isValid,
+      valid: check.isValid,
+      reason: check.reason || "",
+      suggestion: check.suggestion || null,
+      normalized: check.normalized || "",
+      message: check.message || (check.isValid ? "বৈধ ইমেইল।" : "অবৈধ ইমেইল।"),
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, isValid: false, valid: false, message: error.message });
+  }
+});
 
 // Backwards-compatible aliases
 app.use("/courses", coursesRoutes);

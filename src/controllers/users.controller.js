@@ -6,6 +6,7 @@ const {
   getEbooksCollection,
   getCourseEnrollmentsCollection,
   getTeacherApplicationsCollection,
+  getTeacherStudentAssignmentsCollection,
 } = require("../config/db");
 const { recordAuditLog, getAuditLogs } = require("../services/auditLog.service");
 const { getCloudinaryConfig, uploadToCloudinary } = require("../utils/cloudinary");
@@ -88,24 +89,200 @@ async function getDashboardStats(req, res) {
   }
 }
 
+// Get public active faculty list (no auth required — safe public fields only)
+async function getPublicFaculty(req, res) {
+  try {
+    const usersCollection = getUsersCollection();
+    const teachers = await usersCollection
+      .find(
+        {
+          role: "teacher",
+          status: { $nin: ["inactive", "suspended"] },
+        },
+        {
+          projection: {
+            name: 1,
+            image: 1,
+            designation: 1,
+            bio: 1,
+            qualification: 1,
+            teacherId: 1,
+            country: 1,
+          },
+        }
+      )
+      .sort({ createdAt: 1 })
+      .toArray();
+
+    return res.json({
+      success: true,
+      faculty: teachers.map((t) => ({ ...t, _id: String(t._id), id: String(t._id) })),
+    });
+  } catch (error) {
+    console.error("Error fetching public faculty:", error);
+    return res.status(500).json({ success: false, faculty: [] });
+  }
+}
+
 // Get all users (Admin)
 async function getAllUsers(req, res) {
   try {
     const usersCollection = getUsersCollection();
-    const { role, search } = req.query;
+    const { role, search, includeInactive } = req.query;
     const query = {};
-    if (role) query.role = role;
+    if (role && role !== "all") query.role = role;
+    if (role === "student" && includeInactive !== "true") {
+      query.status = { $nin: ["inactive", "suspended"] };
+    }
     if (search) {
       query.$or = [
         { name: { $regex: search, $options: "i" } },
         { email: { $regex: search, $options: "i" } },
+        { studentId: { $regex: search, $options: "i" } },
       ];
     }
-    const users = await usersCollection.find(query, { projection: { password: 0 } }).toArray();
+    const users = await usersCollection
+      .find(query, { projection: { password: 0, passwordHash: 0 } })
+      .toArray();
     res.json(users);
   } catch (error) {
     console.error("Error fetching users:", error);
     res.status(500).json({ success: false, message: "Internal Server Error" });
+  }
+}
+
+// Get single full user profile merged with enrollments & teacher-student assignments
+async function getUserById(req, res) {
+  try {
+    const { id } = req.params;
+    if (!id) {
+      return res.status(400).json({ success: false, message: "ব্যবহারকারী আইডি আবশ্যক।" });
+    }
+
+    const usersCollection = getUsersCollection();
+    const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
+    const user = await usersCollection.findOne(query, {
+      projection: { password: 0, passwordHash: 0 },
+    });
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: "শিক্ষার্থীর তথ্য পাওয়া যায়নি।" });
+    }
+
+    const userIdStr = String(user._id);
+    const userEmail = user.email ? String(user.email).toLowerCase().trim() : "";
+
+    // Role-based access control: Admin/Super Admin (full), Self (own), Teacher (assigned/enrolled students only)
+    const actorRole = String(req.user?.role || "").toLowerCase();
+    const isAdminActor = actorRole === "admin" || actorRole === "super_admin";
+    const isSelf = req.user?.id && String(req.user.id) === userIdStr;
+
+    if (!isAdminActor && !isSelf) {
+      if (actorRole !== "teacher" || String(user.role || "").toLowerCase() !== "student") {
+        return res.status(403).json({
+          success: false,
+          message: "এই শিক্ষার্থীর বিস্তারিত তথ্য দেখার অনুমতি আপনার নেই।",
+        });
+      }
+
+      const teacherIdStr = req.user?.id ? String(req.user.id) : "";
+      const teacherEmail = req.user?.email ? String(req.user.email).toLowerCase().trim() : "";
+      const teacherMatchOr = [];
+      if (teacherIdStr) teacherMatchOr.push({ teacherId: teacherIdStr });
+      if (teacherEmail) {
+        teacherMatchOr.push({ teacherEmail });
+        teacherMatchOr.push({
+          teacherEmail: {
+            $regex: `^${teacherEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+            $options: "i",
+          },
+        });
+      }
+
+      let hasAccess = false;
+      if (teacherMatchOr.length > 0) {
+        const assignCol = getTeacherStudentAssignmentsCollection();
+        const assignedDoc = await assignCol
+          .findOne({
+            status: { $ne: "deleted" },
+            studentIds: userIdStr,
+            $or: teacherMatchOr,
+          })
+          .catch(() => null);
+        if (assignedDoc) {
+          hasAccess = true;
+        }
+      }
+
+      // Also allow teacher access if the student has an approved active enrollment
+      if (!hasAccess) {
+        const enrollCol = getCourseEnrollmentsCollection();
+        const studentEnrollOr = [{ userId: userIdStr }];
+        if (ObjectId.isValid(userIdStr)) {
+          studentEnrollOr.push({ userId: new ObjectId(userIdStr) });
+        }
+        if (userEmail) {
+          studentEnrollOr.push({ userEmail });
+        }
+        const enrolledDoc = await enrollCol
+          .findOne({ status: "approved", $or: studentEnrollOr })
+          .catch(() => null);
+        if (enrolledDoc) {
+          hasAccess = true;
+        }
+      }
+
+      if (!hasAccess) {
+        return res.status(403).json({
+          success: false,
+          message: "এই শিক্ষার্থী আপনার নির্ধারিত তালিকায় নেই।",
+        });
+      }
+    }
+
+    const enrollmentsCollection = getCourseEnrollmentsCollection();
+    const enrollOr = [{ userId: userIdStr }];
+    if (ObjectId.isValid(userIdStr)) {
+      enrollOr.push({ userId: new ObjectId(userIdStr) });
+    }
+    if (userEmail) {
+      enrollOr.push({ userEmail });
+      enrollOr.push({
+        userEmail: {
+          $regex: `^${userEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+          $options: "i",
+        },
+      });
+    }
+
+    const rawEnrollments = await enrollmentsCollection
+      .find({ $or: enrollOr })
+      .sort({ appliedAt: -1, createdAt: -1 })
+      .toArray();
+
+    const enrollments = rawEnrollments.map((doc) => ({ ...doc, _id: String(doc._id) }));
+
+    let assignments = [];
+    try {
+      const assignCol = getTeacherStudentAssignmentsCollection();
+      const rawAssign = await assignCol
+        .find({ status: { $ne: "deleted" }, studentIds: userIdStr })
+        .sort({ createdAt: -1 })
+        .toArray();
+      assignments = rawAssign.map((doc) => ({ ...doc, _id: String(doc._id) }));
+    } catch {
+      assignments = [];
+    }
+
+    return res.json({
+      success: true,
+      user: { ...user, _id: userIdStr },
+      enrollments,
+      assignments,
+    });
+  } catch (error) {
+    console.error("GET /api/users/users/:id error:", error);
+    return res.status(500).json({ success: false, message: "প্রোফাইল লোড করতে ত্রুটি হয়েছে।" });
   }
 }
 
@@ -187,7 +364,15 @@ async function toggleUserStatus(req, res) {
       return res.status(403).json({ success: false, message: "সুপার অ্যাডমিন অ্যাকাউন্ট স্থগিত করার অনুমতি নেই।" });
     }
 
-    const newStatus = targetUser.status === "suspended" ? "active" : "suspended";
+    const currentStatus = String(targetUser.status || "active").toLowerCase();
+    const requested = typeof req.body?.status === "string" ? req.body.status.toLowerCase().trim() : "";
+    const newStatus = ["active", "inactive", "suspended"].includes(requested)
+      ? requested
+      : currentStatus === "active"
+        ? targetUser.role === "student"
+          ? "inactive"
+          : "suspended"
+        : "active";
 
     await usersCollection.updateOne(query, {
       $set: { status: newStatus, updatedAt: new Date() },
@@ -196,23 +381,26 @@ async function toggleUserStatus(req, res) {
     // Record audit log
     await recordAuditLog({
       actor: req.user,
-      action: "USER_STATUS_TOGGLED",
+      action: "USER_STATUS_UPDATED",
       target: {
         type: "user",
         id: targetUser._id.toString(),
         name: targetUser.name,
       },
       details: {
-        previousStatus: targetUser.status || "active",
+        previousStatus: currentStatus,
         newStatus,
         userEmail: targetUser.email,
       },
       ip: req.ip,
     });
 
+    const statusLabelBn =
+      newStatus === "active" ? "সক্রিয়" : newStatus === "inactive" ? "নিষ্ক্রিয়" : "স্থগিত";
+
     res.json({
       success: true,
-      message: `ব্যবহারকারী অ্যাকাউন্ট সফলভাবে ${newStatus === "active" ? "সক্রিয়" : "স্থগিত"} করা হয়েছে।`,
+      message: `ব্যবহারকারী অ্যাকাউন্ট সফলভাবে ${statusLabelBn} করা হয়েছে।`,
       status: newStatus,
     });
   } catch (error) {
@@ -378,7 +566,9 @@ async function uploadUserAvatar(req, res) {
 
 module.exports = {
   getDashboardStats,
+  getPublicFaculty,
   getAllUsers,
+  getUserById,
   updateUserRole,
   toggleUserStatus,
   deleteUser,

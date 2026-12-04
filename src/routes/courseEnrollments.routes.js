@@ -1,22 +1,26 @@
 const express = require("express");
 const router = express.Router();
 const {
+  sendEnrollmentOtp,
   submitEnrollment,
   getAllEnrollments,
   getEnrollmentById,
   approveEnrollment,
   rejectEnrollment,
+  patchEnrollment,
   deleteEnrollment,
 } = require("../controllers/courseEnrollments.controller");
 const { authenticate } = require("../middleware/auth.middleware");
 const { requireAdmin } = require("../middleware/rbac.middleware");
 
-// Public/Student: Submit & List
+// Public/Student: Guest OTP, Submit & List
+router.post("/send-otp", sendEnrollmentOtp);
 router.post("/", submitEnrollment);
 router.get("/", getAllEnrollments);
 router.get("/:id", getEnrollmentById);
 
-// Admin: Approve, Reject, Delete (Protected by RBAC)
+// Admin: Approve, Reject, Unified PATCH, Delete (Protected by RBAC)
+router.patch("/:id", authenticate, requireAdmin, patchEnrollment);
 router.patch("/:id/approve", authenticate, requireAdmin, approveEnrollment);
 router.post("/:id/approve", authenticate, requireAdmin, approveEnrollment);
 router.patch("/:id/reject", authenticate, requireAdmin, rejectEnrollment);

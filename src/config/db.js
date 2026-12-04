@@ -42,10 +42,24 @@ function getDB() {
   return db;
 }
 
+let emailOtpsTtlInitialized = false;
+async function initEmailOtpsTTLIndex() {
+  if (emailOtpsTtlInitialized) return;
+  try {
+    const col = getDB().collection("email_otps");
+    await col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => {});
+    await col.createIndex({ email: 1, purpose: 1 }).catch(() => {});
+    emailOtpsTtlInitialized = true;
+  } catch (err) {
+    console.error("Error creating TTL index on email_otps:", err);
+  }
+}
+
 module.exports = {
   connectDB,
   getDB,
   getClient,
+  initEmailOtpsTTLIndex,
   getCoursesCollection: () => getDB().collection("courses"),
   getEnrolledCollection: () => getDB().collection("enrolled"),
   getEbooksCollection: () => getDB().collection("ebooks"),
@@ -63,4 +77,10 @@ module.exports = {
   getContactPermissionsCollection: () => getDB().collection("contact_permissions"),
   getTeacherAttendanceCollection: () => getDB().collection("teacher_attendance"),
   getTeacherLeavesCollection: () => getDB().collection("teacher_leaves"),
+  getMonthlyReportsCollection: () => getDB().collection("monthly_reports"),
+  getTeacherStudentAssignmentsCollection: () => getDB().collection("teacher_student_assignments"),
+  getEmailOtpsCollection: () => getDB().collection("email_otps"),
+  getEmailVerificationsCollection: () => getDB().collection("email_verifications"),
+  getFinanceCategoriesCollection: () => getDB().collection("finance_categories"),
+  getFinanceTransactionsCollection: () => getDB().collection("finance_transactions"),
 };

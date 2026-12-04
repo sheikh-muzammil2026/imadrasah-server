@@ -1,0 +1,194 @@
+const nodemailer = require("nodemailer");
+
+const INSTITUTE_NAME_BN = "কুরআন কানন ইন্টারন্যাশনাল ইসলামিক ইনস্টিটিউট";
+const INSTITUTE_NAME_EN = "Quran Kanan International Islamic Institute";
+const INSTITUTE_SHORT_BN = "কুরআন কানন";
+const CONTACT_EMAIL = "kurankanan@gmail.com";
+const CONTACT_WHATSAPP = "+8801767911188";
+
+function createTransporter() {
+  const host = process.env.SMTP_HOST || "smtp.gmail.com";
+  const port = Number(process.env.SMTP_PORT) || 465;
+  const user = process.env.SMTP_USER;
+  const pass = process.env.SMTP_PASS;
+
+  if (!user || !pass) {
+    return null;
+  }
+
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
+}
+
+function buildOtpHtml({ title, greeting, bodyText, otp, expiryText }) {
+  return `
+    <!DOCTYPE html>
+    <html lang="bn">
+    <head>
+      <meta charset="utf-8">
+      <title>${title}</title>
+      <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f6f9; margin: 0; padding: 20px; color: #1e293b; }
+        .container { max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #90CAF9; box-shadow: 0 4px 12px rgba(13, 71, 161, 0.08); }
+        .header { background: #0D47A1; color: #ffffff; padding: 28px 24px; text-align: center; }
+        .header h1 { margin: 0; font-size: 19px; font-weight: 800; }
+        .header p { margin: 6px 0 0 0; font-size: 12px; color: #90CAF9; }
+        .content { padding: 28px 24px; }
+        .otp-box { background: #E3F2FD; border: 2px dashed #2196F3; border-radius: 12px; padding: 18px; text-align: center; margin: 20px 0; }
+        .otp-code { font-size: 34px; font-weight: 900; letter-spacing: 8px; color: #0D47A1; margin: 0; }
+        .otp-sub { font-size: 12px; color: #1976D2; font-weight: 600; margin-top: 8px; }
+        .footer { background: #F8FAFC; padding: 16px 24px; text-align: center; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b; }
+      </style>
+    </head>
+    <body>
+      <div class="container">
+        <div class="header">
+          <h1>${INSTITUTE_NAME_BN}</h1>
+          <p>${INSTITUTE_NAME_EN}</p>
+        </div>
+        <div class="content">
+          <p style="font-size:15px; font-weight:600; margin-bottom:12px;">${greeting}</p>
+          <p style="font-size:14px; line-height:1.6; color:#475569;">${bodyText}</p>
+          <div class="otp-box">
+            <p class="otp-code">${otp}</p>
+            <p class="otp-sub">${expiryText}</p>
+          </div>
+          <p style="font-size:12px; color:#64748b;">এই কোডটি কারও সাথে শেয়ার করবেন না।</p>
+        </div>
+        <div class="footer">
+          <p>© ${new Date().getFullYear()} ${INSTITUTE_NAME_BN}। সর্বস্বত্ব সংরক্ষিত।</p>
+          <p>ইমেইল: ${CONTACT_EMAIL} | হোয়াটসঅ্যাপ: ${CONTACT_WHATSAPP}</p>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+}
+
+async function sendMailOrSimulate({ toEmail, subject, html, otp, label }) {
+  const fromAddress =
+    process.env.SMTP_FROM || `"${INSTITUTE_NAME_EN}" <${CONTACT_EMAIL}>`;
+  const transporter = createTransporter();
+
+  if (!transporter) {
+    console.log(
+      `\n=========================================\n[EXPRESS MAILER DEV MODE - NO SMTP]\nLabel: ${label}\nTo: ${toEmail}\nOTP Code: ${otp}\n=========================================\n`
+    );
+    return {
+      success: true,
+      simulated: true,
+      message: "SMTP কনফিগার না থাকায় ডেভেলপমেন্ট মোডে লগ করা হয়েছে।",
+    };
+  }
+
+  const info = await transporter.sendMail({
+    from: fromAddress,
+    to: toEmail,
+    subject,
+    html,
+  });
+  return { success: true, messageId: info.messageId };
+}
+
+async function sendOtpEmail({ toEmail, otp, userName }) {
+  const html = buildOtpHtml({
+    title: "ইমেইল পরিবর্তনের ভেরিফিকেশন কোড",
+    greeting: `আসসালামু আলাইকুম ${userName || "সম্মানিত ব্যবহারকারী"},`,
+    bodyText:
+      "আপনার অ্যাকাউন্টের ইমেইল ঠিকানা পরিবর্তনের জন্য একটি অনুরোধ গ্রহণ করা হয়েছে। ইমেইল পরিবর্তন নিশ্চিত করতে নিচের ৬ ডিজিটের ওটিপি (OTP) কোডটি ব্যবহার করুন:",
+    otp,
+    expiryText: "এই কোডটি পরবর্তী ১৫ মিনিটের জন্য কার্যকর থাকবে",
+  });
+  return sendMailOrSimulate({
+    toEmail,
+    subject: `[${INSTITUTE_SHORT_BN}] আপনার ভেরিফিকেশন কোড: ${otp}`,
+    html,
+    otp,
+    label: "Email Change OTP",
+  });
+}
+
+async function sendPasswordResetEmail({ toEmail, otp, userName }) {
+  const html = buildOtpHtml({
+    title: "পাসওয়ার্ড রিসেট ভেরিফিকেশন কোড",
+    greeting: `আসসালামু আলাইকুম ${userName || "সম্মানিত ব্যবহারকারী"},`,
+    bodyText:
+      "আপনার অ্যাকাউন্টের পাসওয়ার্ড রিসেট করার জন্য অনুরোধ করা হয়েছে। নিচের ৬ ডিজিটের কোডটি ব্যবহার করে নতুন পাসওয়ার্ড সেট করুন:",
+    otp,
+    expiryText: "মেয়াদ: ১৫ মিনিট",
+  });
+  return sendMailOrSimulate({
+    toEmail,
+    subject: `[${INSTITUTE_SHORT_BN}] পাসওয়ার্ড রিসেট কোড: ${otp}`,
+    html,
+    otp,
+    label: "Password Reset OTP",
+  });
+}
+
+async function sendEnrollmentOtpEmail({ toEmail, otp, userName, courseTitle }) {
+  const html = buildOtpHtml({
+    title: "কোর্স ভর্তি ইমেইল যাচাইকরণ কোড",
+    greeting: `আসসালামু আলাইকুম ${userName || "সম্মানিত শিক্ষার্থী"},`,
+    bodyText: `${
+      courseTitle ? `<strong>${courseTitle}</strong> কোর্সে ` : ""
+    }ভর্তি আবেদন সম্পন্ন করতে আপনার ইমেইল যাচাইয়ের জন্য নিচের ৬ ডিজিটের ওটিপি (OTP) কোডটি ব্যবহার করুন:`,
+    otp,
+    expiryText: "এই কোডটি পরবর্তী ১০ মিনিটের জন্য কার্যকর থাকবে",
+  });
+  return sendMailOrSimulate({
+    toEmail,
+    subject: `[${INSTITUTE_SHORT_BN}] কোর্স ভর্তি যাচাইকরণ কোড: ${otp}`,
+    html,
+    otp,
+    label: "Enrollment OTP",
+  });
+}
+
+async function sendRegisterOtpEmail({ toEmail, otp, userName }) {
+  const html = buildOtpHtml({
+    title: "নতুন অ্যাকাউন্ট নিবন্ধন যাচাইকরণ কোড",
+    greeting: `আসসালামু আলাইকুম ${userName || "সম্মানিত শিক্ষার্থী"},`,
+    bodyText:
+      "নতুন অ্যাকাউন্ট নিবন্ধন সম্পন্ন করতে আপনার ইমেইল যাচাইয়ের জন্য নিচের ৬ ডিজিটের ওটিপি (OTP) কোডটি ব্যবহার করুন:",
+    otp,
+    expiryText: "এই কোডটি পরবর্তী ১০ মিনিটের জন্য কার্যকর থাকবে",
+  });
+  return sendMailOrSimulate({
+    toEmail,
+    subject: `[${INSTITUTE_SHORT_BN}] নিবন্ধন যাচাইকরণ কোড: ${otp}`,
+    html,
+    otp,
+    label: "Register OTP",
+  });
+}
+
+async function sendTeacherApplicationOtpEmail({ toEmail, otp, userName }) {
+  const html = buildOtpHtml({
+    title: "শিক্ষক নিয়োগ আবেদন ইমেইল যাচাইকরণ কোড",
+    greeting: `আসসালামু আলাইকুম ${userName || "সম্মানিত আবেদনকারী"},`,
+    bodyText:
+      "শিক্ষক নিয়োগ আবেদন সম্পন্ন করতে আপনার ইমেইল ঠিকানা যাচাইয়ের জন্য নিচের ৬ ডিজিটের ওটিপি (OTP) কোডটি ব্যবহার করুন:",
+    otp,
+    expiryText: "এই কোডটি পরবর্তী ১০ মিনিটের জন্য কার্যকর থাকবে",
+  });
+  return sendMailOrSimulate({
+    toEmail,
+    subject: `[${INSTITUTE_SHORT_BN}] শিক্ষক আবেদন যাচাইকরণ কোড: ${otp}`,
+    html,
+    otp,
+    label: "Teacher Application OTP",
+  });
+}
+
+module.exports = {
+  sendOtpEmail,
+  sendPasswordResetEmail,
+  sendEnrollmentOtpEmail,
+  sendRegisterOtpEmail,
+  sendTeacherApplicationOtpEmail,
+};

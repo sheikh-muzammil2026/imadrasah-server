@@ -5,17 +5,28 @@ const {
   createCategory,
   updateCategory,
   deleteCategory,
+  lookupTeacher,
   getTransactions,
   createTransaction,
+  getMonthlyReport,
+  getMyFinanceHistory,
+  getUserFinanceHistory,
   deleteTransaction,
 } = require("../controllers/finance.controller");
 const { authenticate } = require("../middleware/auth.middleware");
+const { requireAdmin } = require("../middleware/rbac.middleware");
 
 // Categories
 router.get("/categories", getCategories);
 router.post("/categories", authenticate, createCategory);
 router.patch("/categories/:id", authenticate, updateCategory);
 router.delete("/categories/:id", authenticate, deleteCategory);
+
+// Teacher Lookup, Monthly Report & Role-Based History
+router.get("/lookup-teacher", authenticate, requireAdmin, lookupTeacher);
+router.get("/monthly-report", authenticate, requireAdmin, getMonthlyReport);
+router.get("/my-history", authenticate, getMyFinanceHistory);
+router.get("/user-history/:userId", authenticate, requireAdmin, getUserFinanceHistory);
 
 // Transactions
 router.get("/transactions", getTransactions);

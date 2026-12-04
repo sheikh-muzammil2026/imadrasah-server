@@ -2,9 +2,118 @@ const { ObjectId } = require("mongodb");
 const {
   getCourseEnrollmentsCollection,
   getUsersCollection,
+  getEmailOtpsCollection,
+  getFinanceTransactionsCollection,
+  initEmailOtpsTTLIndex,
 } = require("../config/db");
 const { recordAuditLog } = require("../services/auditLog.service");
+const { hashPassword } = require("../utils/auth");
 const { verifyEmailWithMx } = require("../utils/emailVerify");
+const { generateSixDigitOtp, hashOtpCode, verifyOtpHash } = require("../utils/otp");
+const { sendEnrollmentOtpEmail } = require("../utils/mailer");
+
+const ENROLLMENT_OTP_PURPOSE = "course_enrollment";
+
+// 0. Send 6-digit OTP for guest course enrollment email verification
+async function sendEnrollmentOtp(req, res) {
+  try {
+    const { email, userEmail, userName, courseTitle, courseId, courseSlug } = req.body || {};
+    const targetEmail = email || userEmail || "";
+    if (!targetEmail) {
+      return res.status(400).json({ success: false, message: "ইমেইল ঠিকানা আবশ্যক।" });
+    }
+
+    const emailCheck = await verifyEmailWithMx(targetEmail);
+    if (!emailCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        message: emailCheck.message || "অনুগ্রহ করে একটি সঠিক ও বৈধ ইমেইল ঠিকানা দিন।",
+      });
+    }
+
+    const normalizedEmail = emailCheck.normalized;
+
+    // Prevent sending OTP if already pending/approved for the exact same course
+    const courseMatch = [];
+    if (courseId) courseMatch.push({ courseId: String(courseId).trim() });
+    if (courseSlug) courseMatch.push({ courseSlug: String(courseSlug).trim() });
+    if (courseMatch.length > 0) {
+      const existing = await getCourseEnrollmentsCollection().findOne({
+        userEmail: normalizedEmail,
+        $or: courseMatch,
+        status: { $in: ["pending", "approved"] },
+      });
+      if (existing) {
+        return res.status(400).json({
+          success: false,
+          status: existing.status,
+          enrollment: { ...existing, passwordHash: undefined, _id: String(existing._id) },
+          message:
+            existing.status === "approved"
+              ? "আপনি ইতোমধ্যে এই কোর্সে ভর্তি রয়েছেন।"
+              : "এই কোর্সে আপনার একটি আবেদন ইতোমধ্যেই প্রক্রিয়াধীন রয়েছে।",
+        });
+      }
+    }
+
+    await initEmailOtpsTTLIndex();
+    const otpsCollection = getEmailOtpsCollection();
+
+    const recent = await otpsCollection.findOne({
+      email: normalizedEmail,
+      purpose: ENROLLMENT_OTP_PURPOSE,
+    });
+    if (recent && recent.lastSentAt && Date.now() - new Date(recent.lastSentAt).getTime() < 45000) {
+      const retryAfterSeconds = Math.ceil((45000 - (Date.now() - new Date(recent.lastSentAt).getTime())) / 1000);
+      return res.status(429).json({
+        success: false,
+        retryAfterSeconds,
+        message: "অনুগ্রহ করে পুনরায় কোড পাঠানোর আগে কিছুক্ষণ অপেক্ষা করুন।",
+      });
+    }
+
+    const otp = generateSixDigitOtp();
+    const otpHash = hashOtpCode(normalizedEmail, otp, ENROLLMENT_OTP_PURPOSE);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000);
+
+    await otpsCollection.updateOne(
+      { email: normalizedEmail, purpose: ENROLLMENT_OTP_PURPOSE },
+      {
+        $set: {
+          email: normalizedEmail,
+          purpose: ENROLLMENT_OTP_PURPOSE,
+          otpHash,
+          attempts: 0,
+          expiresAt,
+          lastSentAt: now,
+          updatedAt: now,
+        },
+        $setOnInsert: { createdAt: now },
+      },
+      { upsert: true }
+    );
+
+    const mailRes = await sendEnrollmentOtpEmail({
+      toEmail: normalizedEmail,
+      otp,
+      userName: userName || "",
+      courseTitle: courseTitle || "",
+    });
+
+    return res.json({
+      success: true,
+      message: "আপনার ইমেইলে ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হয়েছে।",
+      simulated: Boolean(mailRes?.simulated),
+    });
+  } catch (error) {
+    console.error("sendEnrollmentOtp error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "ভেরিফিকেশন কোড পাঠাতে সমস্যা হয়েছে।",
+    });
+  }
+}
 
 /**
  * Generate sequential unique Student ID starting from "0401"
@@ -67,11 +176,39 @@ async function submitEnrollment(req, res) {
       languagesUnderstood,
       preferredSchedule,
       preferredDays,
+      otp,
+      otpCode,
+      password,
+      paymentMethod,
+      senderNumber,
+      transactionId,
+      paidAmount,
+      currency,
+      paymentDate,
+      fee,
     } = req.body || {};
 
+    const suppliedOtp = String(otp || otpCode || "").trim();
     const cleanName = String(userName || "").trim();
     const cleanCourseId = courseId ? String(courseId).trim() : "";
     const cleanCourseSlug = courseSlug ? String(courseSlug).trim() : cleanCourseId;
+    const cleanPaymentMethod = String(paymentMethod || "").trim();
+    const cleanSenderNumber = String(senderNumber || "").trim();
+    const cleanTransactionId = String(transactionId || "").trim();
+    const numericPaidAmount = Number(paidAmount);
+    const cleanCurrency = String(currency || "BDT").trim().toUpperCase() || "BDT";
+    const cleanPaymentDate =
+      paymentDate && String(paymentDate).trim()
+        ? String(paymentDate).trim()
+        : new Date().toISOString().split("T")[0];
+
+    if (!cleanPaymentMethod || !cleanSenderNumber || !cleanTransactionId || !numericPaidAmount || numericPaidAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "অনুগ্রহ করে সঠিক পেমেন্ট মাধ্যম, প্রেরকের নম্বর/হিসাব, ট্রানজেকশন আইডি এবং প্রদত্ত টাকার পরিমাণ পূরণ করুন।",
+      });
+    }
 
     if (!cleanName) {
       return res.status(400).json({
@@ -126,12 +263,98 @@ async function submitEnrollment(req, res) {
     }
 
     const cleanUserId = userId ? String(userId).trim() : "";
+
+    // Enforce unique Transaction ID across non-rejected enrollments and recorded finance transactions
+    const escapedTxn = cleanTransactionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const txnRegex = { $regex: `^${escapedTxn}$`, $options: "i" };
+    const [dupEnrollmentTxn, dupFinanceTxn] = await Promise.all([
+      enrollmentsCollection.findOne({
+        transactionId: txnRegex,
+        status: { $ne: "rejected" },
+      }),
+      getFinanceTransactionsCollection()
+        .findOne({
+          $or: [{ transactionId: txnRegex }, { reference: txnRegex }],
+        })
+        .catch(() => null),
+    ]);
+
+    if (dupEnrollmentTxn || dupFinanceTxn) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "এই ট্রানজেকশন আইডি (Transaction ID) ইতোমধ্যেই ব্যবহৃত হয়েছে। অনুগ্রহ করে সঠিক ও ইউনিক ট্রানজেকশন আইডি দিন।",
+      });
+    }
+
+    // Check whether user account already exists; require password (min 6 chars) for new student account creation
+    const usersCollection = getUsersCollection();
+    const existingAccount = await usersCollection.findOne({ email });
+    const rawPassword = typeof password === "string" ? password : "";
+    let passwordHash = null;
+
+    if (rawPassword) {
+      if (rawPassword.length < 6) {
+        return res.status(400).json({
+          success: false,
+          message: "অ্যাকাউন্টের পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।",
+        });
+      }
+      passwordHash = hashPassword(rawPassword);
+    } else if (!existingAccount && !cleanUserId) {
+      return res.status(400).json({
+        success: false,
+        message: "শিক্ষার্থী অ্যাকাউন্ট তৈরির জন্য কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড প্রদান করুন।",
+      });
+    }
+
+    // Verify OTP for unauthenticated guest submissions (or when supplied)
+    let verificationMethod = cleanUserId ? "authenticated_session" : "guest_email_otp";
+    let isEmailVerified = Boolean(cleanUserId && existingAccount?.emailVerified);
+
+    if (suppliedOtp) {
+      await initEmailOtpsTTLIndex();
+      const otpsCol = getEmailOtpsCollection();
+      const otpRecord = await otpsCol.findOne({
+        email,
+        purpose: ENROLLMENT_OTP_PURPOSE,
+      });
+
+      if (!otpRecord || (otpRecord.expiresAt && new Date(otpRecord.expiresAt) < new Date())) {
+        return res.status(400).json({
+          success: false,
+          message: "ভেরিফিকেশন কোডের মেয়াদ শেষ হয়ে গেছে। অনুগ্রহ করে নতুন কোড পাঠান।",
+        });
+      }
+
+      if (!verifyOtpHash(email, suppliedOtp, ENROLLMENT_OTP_PURPOSE, otpRecord.otpHash)) {
+        await otpsCol.updateOne({ _id: otpRecord._id }, { $inc: { attempts: 1 } });
+        return res.status(400).json({
+          success: false,
+          message: "ভুল ভেরিফিকেশন কোড। অনুগ্রহ করে সঠিক ৬ ডিজিটের কোড দিন।",
+        });
+      }
+
+      await otpsCol.deleteOne({ _id: otpRecord._id });
+      verificationMethod = "guest_email_otp";
+      isEmailVerified = true;
+    } else if (!isEmailVerified) {
+      return res.status(400).json({
+        success: false,
+        requiresOtp: true,
+        message: "অনুগ্রহ করে আপনার ইমেইলে পাঠানো ৬ ডিজিটের ভেরিফিকেশন কোড প্রদান করুন।",
+      });
+    }
+
     const enrollmentDoc = {
-      userId: cleanUserId,
+      userId: cleanUserId || (existingAccount ? String(existingAccount._id) : ""),
       isGuest: !cleanUserId,
       userName: cleanName,
       userEmail: email,
+      emailVerified: isEmailVerified,
       emailVerifiedByMx: true,
+      verificationMethod,
+      verifiedAt: isEmailVerified ? new Date() : null,
       phone: String(whatsapp || phone || "").trim(),
       courseId: cleanCourseId || cleanCourseSlug,
       courseSlug: cleanCourseSlug,
@@ -144,6 +367,14 @@ async function submitEnrollment(req, res) {
       languagesUnderstood: languagesUnderstood ? String(languagesUnderstood).trim() : "বাংলা",
       preferredSchedule: preferredSchedule ? String(preferredSchedule).trim() : "",
       preferredDays: preferredDays ? String(preferredDays).trim() : "",
+      paymentMethod: cleanPaymentMethod,
+      senderNumber: cleanSenderNumber,
+      transactionId: cleanTransactionId,
+      paidAmount: numericPaidAmount,
+      currency: cleanCurrency,
+      paymentDate: cleanPaymentDate,
+      fee: fee ? String(fee).trim() : `${cleanCurrency} ${numericPaidAmount}`,
+      ...(passwordHash ? { passwordHash } : {}),
       status: "pending",
       adminFeedback: "",
       appliedAt: new Date(),
@@ -151,15 +382,15 @@ async function submitEnrollment(req, res) {
     };
 
     const result = await enrollmentsCollection.insertOne(enrollmentDoc);
+    const safeEnrollment = { ...enrollmentDoc, _id: result.insertedId.toString() };
+    delete safeEnrollment.passwordHash;
 
     res.status(201).json({
       success: true,
-      message: "কোর্সে ভর্তির আবেদন সফলভাবে জমা হয়েছে। অ্যাডমিন প্যানেল পর্যালোচনা করে অনুমোদন প্রদান করবে।",
+      message:
+        "পেমেন্ট ও ভর্তি আবেদন সফলভাবে জমা হয়েছে! অ্যাডমিন অনুমোদন করার পর আপনি আপনার ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করতে পারবেন।",
       enrollmentId: result.insertedId.toString(),
-      enrollment: {
-        ...enrollmentDoc,
-        _id: result.insertedId.toString(),
-      },
+      enrollment: safeEnrollment,
     });
   } catch (error) {
     console.error("Error submitting course enrollment:", error);
@@ -170,34 +401,63 @@ async function submitEnrollment(req, res) {
   }
 }
 
-// 2. Get enrollments with filters (Student: by email / Admin: all)
+// 2. Get enrollments with filters (Student: by email / Admin: all / Teacher: activeStudentsOnly)
 async function getAllEnrollments(req, res) {
   try {
     const enrollmentsCollection = getCourseEnrollmentsCollection();
-    const { userEmail, courseSlug, status, search } = req.query;
+    const { userEmail, courseSlug, courseId, status, search, activeStudentsOnly } = req.query;
 
     const query = {};
     if (userEmail) query.userEmail = userEmail.toLowerCase().trim();
-    if (courseSlug) query.courseSlug = courseSlug;
+    if (courseId && courseSlug) {
+      query.$or = [{ courseId: courseId.trim() }, { courseSlug: courseSlug.trim() }];
+    } else if (courseId) {
+      query.courseId = courseId.trim();
+    } else if (courseSlug) {
+      query.courseSlug = courseSlug.trim();
+    }
     if (status) query.status = status;
     if (search) {
-      query.$or = [
+      const searchOr = [
         { userName: { $regex: search, $options: "i" } },
         { userEmail: { $regex: search, $options: "i" } },
         { courseTitle: { $regex: search, $options: "i" } },
         { studentId: { $regex: search, $options: "i" } },
+        { country: { $regex: search, $options: "i" } },
       ];
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, { $or: searchOr }];
+        delete query.$or;
+      } else {
+        query.$or = searchOr;
+      }
     }
 
-    const enrollments = await enrollmentsCollection
-      .find(query)
+    let enrollments = await enrollmentsCollection
+      .find(query, { projection: { passwordHash: 0 } })
       .sort({ appliedAt: -1 })
       .toArray();
+
+    if (activeStudentsOnly === "true" && enrollments.length > 0) {
+      const usersCol = getUsersCollection();
+      const inactiveUsers = await usersCol
+        .find({ status: { $in: ["inactive", "suspended"] } }, { projection: { _id: 1, email: 1 } })
+        .toArray();
+      const inactiveIdSet = new Set(inactiveUsers.map((u) => String(u._id)));
+      const inactiveEmailSet = new Set(
+        inactiveUsers.map((u) => String(u.email || "").toLowerCase().trim()).filter(Boolean)
+      );
+      enrollments = enrollments.filter((enr) => {
+        const uid = enr.userId ? String(enr.userId) : "";
+        const email = String(enr.userEmail || "").toLowerCase().trim();
+        return !inactiveIdSet.has(uid) && !inactiveEmailSet.has(email);
+      });
+    }
 
     res.json({
       success: true,
       count: enrollments.length,
-      enrollments,
+      enrollments: enrollments.map((e) => ({ ...e, _id: String(e._id) })),
     });
   } catch (error) {
     console.error("Error fetching course enrollments:", error);
@@ -205,20 +465,47 @@ async function getAllEnrollments(req, res) {
   }
 }
 
-// 3. Get single enrollment
+// 3. Get single enrollment (enriched with linked user profile)
 async function getEnrollmentById(req, res) {
   try {
     const enrollmentsCollection = getCourseEnrollmentsCollection();
     const { id } = req.params;
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const enrollment = await enrollmentsCollection.findOne(query);
+    const enrollment = await enrollmentsCollection.findOne(query, {
+      projection: { passwordHash: 0 },
+    });
 
     if (!enrollment) {
-      return res.status(404).json({ success: false, message: "Enrollment not found" });
+      return res.status(404).json({ success: false, message: "ভর্তি আবেদনটি খুঁজে পাওয়া যায়নি।" });
     }
 
-    res.json({ success: true, enrollment });
+    let linkedUser = null;
+    try {
+      const usersCol = getUsersCollection();
+      const userOr = [];
+      if (enrollment.userId && ObjectId.isValid(enrollment.userId)) {
+        userOr.push({ _id: new ObjectId(enrollment.userId) });
+      }
+      if (enrollment.userEmail) {
+        userOr.push({ email: String(enrollment.userEmail).toLowerCase().trim() });
+      }
+      if (userOr.length > 0) {
+        const found = await usersCol.findOne(
+          { $or: userOr },
+          { projection: { password: 0, passwordHash: 0 } }
+        );
+        if (found) linkedUser = { ...found, _id: String(found._id) };
+      }
+    } catch {
+      linkedUser = null;
+    }
+
+    res.json({
+      success: true,
+      enrollment: { ...enrollment, _id: String(enrollment._id) },
+      user: linkedUser,
+    });
   } catch (error) {
     console.error("Error fetching enrollment:", error);
     res.status(500).json({ success: false, message: "Internal Server Error" });
@@ -233,7 +520,9 @@ async function approveEnrollment(req, res) {
     const { id } = req.params;
 
     const query = ObjectId.isValid(id) ? { _id: new ObjectId(id) } : { _id: id };
-    const enrollment = await enrollmentsCollection.findOne(query);
+    const enrollment = await enrollmentsCollection.findOne(query, {
+      projection: { passwordHash: 0 },
+    });
 
     if (!enrollment) {
       return res.status(404).json({ success: false, message: "আবেদনটি খুঁজে পাওয়া যায়নি।" });
@@ -259,38 +548,130 @@ async function approveEnrollment(req, res) {
       },
     });
 
-    // 2. Grant course access & update user record
+    // 2. Grant course access & auto-create / activate student user record
     const courseAccessItem = {
       courseSlug: enrollment.courseSlug,
       courseTitle: enrollment.courseTitle,
       enrolledAt: new Date(),
     };
 
+    let resolvedUserId = existingUser ? String(existingUser._id) : "";
+
     if (existingUser) {
+      const profilePatch = {
+        studentId,
+        role:
+          existingUser.role === "admin" ||
+          existingUser.role === "super_admin" ||
+          existingUser.role === "teacher"
+            ? existingUser.role
+            : "student",
+        status: existingUser.status === "suspended" ? "suspended" : "active",
+        emailVerified: true,
+        updatedAt: new Date(),
+      };
+      if (!existingUser.password && enrollment.passwordHash) {
+        profilePatch.password = enrollment.passwordHash;
+      }
+      if (enrollment.phone && !existingUser.phone) profilePatch.phone = enrollment.phone;
+      if (enrollment.whatsapp && !existingUser.whatsapp) profilePatch.whatsapp = enrollment.whatsapp;
+      if (enrollment.fatherName && !existingUser.fatherName) profilePatch.fatherName = enrollment.fatherName;
+      if (enrollment.country && !existingUser.country) profilePatch.country = enrollment.country;
+      if (enrollment.nationality && !existingUser.nationality) profilePatch.nationality = enrollment.nationality;
+      if (enrollment.dateOfBirth && !existingUser.dateOfBirth) profilePatch.dateOfBirth = enrollment.dateOfBirth;
+      if (enrollment.languagesUnderstood && !existingUser.languagesUnderstood) {
+        profilePatch.languagesUnderstood = enrollment.languagesUnderstood;
+      }
+
       await usersCollection.updateOne(
         { _id: existingUser._id },
         {
-          $set: {
-            studentId,
-            role: existingUser.role === "admin" || existingUser.role === "teacher" ? existingUser.role : "student",
-            updatedAt: new Date(),
-          },
+          $set: profilePatch,
           $addToSet: {
             enrolledCourses: courseAccessItem,
           },
         }
       );
     } else {
-      await usersCollection.insertOne({
+      const newStudentDoc = {
         name: enrollment.userName,
         email: userEmail,
+        ...(enrollment.passwordHash ? { password: enrollment.passwordHash } : {}),
         role: "student",
+        status: "active",
         studentId,
+        phone: enrollment.phone || "",
+        whatsapp: enrollment.whatsapp || enrollment.phone || "",
+        fatherName: enrollment.fatherName || "",
+        country: enrollment.country || "",
+        nationality: enrollment.nationality || "",
+        dateOfBirth: enrollment.dateOfBirth || "",
+        languagesUnderstood: enrollment.languagesUnderstood || "",
         enrolledCourses: [courseAccessItem],
         emailVerified: true,
+        authProvider: "credentials",
         createdAt: new Date(),
         updatedAt: new Date(),
+      };
+      const insertedUser = await usersCollection.insertOne(newStudentDoc);
+      resolvedUserId = String(insertedUser.insertedId);
+    }
+
+    // Back-link userId onto enrollment doc if it was created on approval
+    if (resolvedUserId && String(enrollment.userId || "") !== resolvedUserId) {
+      await enrollmentsCollection.updateOne(query, {
+        $set: { userId: resolvedUserId },
       });
+    }
+
+    // 2b. Auto-record linked income transaction in finance_transactions (idempotent)
+    const numericPaid = Number(enrollment.paidAmount) || 0;
+    if (numericPaid > 0) {
+      try {
+        const txCol = getFinanceTransactionsCollection();
+        const enrollmentIdStr = String(enrollment._id);
+        const alreadyRecorded = await txCol.findOne({
+          $or: [
+            { enrollmentId: enrollmentIdStr },
+            ...(enrollment.transactionId ? [{ transactionId: enrollment.transactionId }] : []),
+          ],
+        });
+
+        if (!alreadyRecorded) {
+          const txCount = await txCol.countDocuments();
+          const year = new Date().getFullYear();
+          const seqStr = String(txCount + 1).padStart(4, "0");
+          const voucherNo = `VCH-${year}-${seqStr}`;
+
+          await txCol.insertOne({
+            voucherNo,
+            type: "income",
+            categoryId: "",
+            categoryName: "কোর্স ভর্তি ফি (Course Enrollment)",
+            amount: numericPaid,
+            currency: enrollment.currency || "BDT",
+            date: enrollment.paymentDate || new Date().toISOString().split("T")[0],
+            paymentMethod: enrollment.paymentMethod || "ব্যাংক ট্রান্সফার",
+            reference: enrollment.transactionId || "",
+            transactionId: enrollment.transactionId || "",
+            senderNumber: enrollment.senderNumber || "",
+            receivedFrom: enrollment.userName || "",
+            paidTo: "",
+            recipientUserId: resolvedUserId,
+            recipientRole: "student",
+            recipientEmail: userEmail,
+            studentId,
+            courseTitle: enrollment.courseTitle || "",
+            enrollmentId: enrollmentIdStr,
+            note: `${enrollment.courseTitle || "কোর্স"} — ভর্তি ফি (শিক্ষার্থী আইডি: ${studentId})`,
+            createdBy: req.user?.name || req.user?.email || "অ্যাডমিন",
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
+        }
+      } catch (txErr) {
+        console.error("Auto-recording enrollment finance transaction warning:", txErr);
+      }
     }
 
     // 3. Record audit log
@@ -394,12 +775,22 @@ async function deleteEnrollment(req, res) {
   }
 }
 
+// Unified PATCH /:id supporting { action: "approve" | "reject", adminFeedback }
+async function patchEnrollment(req, res) {
+  const action = String(req.body?.action || "").toLowerCase().trim();
+  if (action === "approve") return approveEnrollment(req, res);
+  if (action === "reject") return rejectEnrollment(req, res);
+  return res.status(400).json({ success: false, message: "Invalid action" });
+}
+
 module.exports = {
+  sendEnrollmentOtp,
   submitEnrollment,
   getAllEnrollments,
   getEnrollmentById,
   approveEnrollment,
   rejectEnrollment,
+  patchEnrollment,
   deleteEnrollment,
   generateNextStudentId,
 };
