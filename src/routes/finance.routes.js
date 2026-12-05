@@ -11,6 +11,8 @@ const {
   getMonthlyReport,
   getMyFinanceHistory,
   getUserFinanceHistory,
+  getStudentFeeStatus,
+  remindGuardian,
   deleteTransaction,
 } = require("../controllers/finance.controller");
 const { authenticate } = require("../middleware/auth.middleware");
@@ -25,6 +27,8 @@ router.delete("/categories/:id", authenticate, deleteCategory);
 // Teacher Lookup, Monthly Report & Role-Based History
 router.get("/lookup-teacher", authenticate, requireAdmin, lookupTeacher);
 router.get("/monthly-report", authenticate, requireAdmin, getMonthlyReport);
+router.get("/student-fee-status", authenticate, requireAdmin, getStudentFeeStatus);
+router.post("/remind-guardian", authenticate, requireAdmin, remindGuardian);
 router.get("/my-history", authenticate, getMyFinanceHistory);
 router.get("/user-history/:userId", authenticate, requireAdmin, getUserFinanceHistory);
 

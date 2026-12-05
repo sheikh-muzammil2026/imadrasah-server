@@ -253,6 +253,29 @@ router.get("/me/:email", async (req, res) => {
   }
 });
 
+function sanitizePaymentDetails(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const bank = raw.bank && typeof raw.bank === "object" ? raw.bank : {};
+  const mfs = raw.mfs && typeof raw.mfs === "object" ? raw.mfs : {};
+  return {
+    bank: {
+      bankName: String(bank.bankName || "").trim(),
+      branchName: String(bank.branchName || "").trim(),
+      accountHolderName: String(bank.accountHolderName || "").trim(),
+      accountNumber: String(bank.accountNumber || "").trim(),
+      routingNumber: String(bank.routingNumber || "").trim(),
+    },
+    mfs: {
+      bkash: String(mfs.bkash || "").trim(),
+      bkashType: String(mfs.bkashType || "Personal").trim(),
+      nagad: String(mfs.nagad || "").trim(),
+      rocket: String(mfs.rocket || "").trim(),
+    },
+    otherGateway: String(raw.otherGateway || "").trim(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 // Profile endpoints
 router.get("/profile", async (req, res) => {
   try {
@@ -283,6 +306,7 @@ router.get("/profile", async (req, res) => {
         designation: user.designation || "",
         address: user.address || "",
         gender: user.gender || "",
+        paymentDetails: user.paymentDetails || null,
         createdAt: user.createdAt,
       },
     });
@@ -295,7 +319,7 @@ router.get("/profile", async (req, res) => {
 router.put("/profile", async (req, res) => {
   try {
     const usersCollection = getUsersCollection();
-    const { email, name, phone, bio, designation, address, gender, image } = req.body || {};
+    const { email, name, phone, bio, designation, address, gender, image, paymentDetails } = req.body || {};
     if (!email) {
       return res.status(400).json({ success: false, message: "Email required" });
     }
@@ -308,6 +332,9 @@ router.put("/profile", async (req, res) => {
     if (address !== undefined) updateFields.address = String(address).trim();
     if (gender !== undefined) updateFields.gender = String(gender).trim();
     if (image !== undefined) updateFields.image = image ? String(image).trim() : null;
+    if (paymentDetails !== undefined) {
+      updateFields.paymentDetails = sanitizePaymentDetails(paymentDetails);
+    }
 
     await usersCollection.updateOne({ email: normalizedEmail }, { $set: updateFields });
     const updated = await usersCollection.findOne(
@@ -330,6 +357,7 @@ router.put("/profile", async (req, res) => {
         designation: updated.designation || "",
         address: updated.address || "",
         gender: updated.gender || "",
+        paymentDetails: updated.paymentDetails || null,
       },
     });
   } catch (error) {

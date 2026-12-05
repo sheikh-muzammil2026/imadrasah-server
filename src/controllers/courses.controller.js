@@ -48,6 +48,29 @@ function normalizeCourseModes(rawModes, fallbackLabel) {
   return ["১-টু-১ প্রাইভেট ক্লাস"];
 }
 
+const COURSE_DEPARTMENTS = [
+  "আকীদা ও ফালসাফা",
+  "তাফসীর",
+  "হাদীস",
+  "ফিকহ ও উসূলে ফিকহ",
+  "নাহু ও ছরফ",
+  "হিফজুল কুরআন",
+  "মাআনিল কুরআন / কুরআন অনুবাদ",
+  "সীরাত ও ইসলামি ইতিহাস",
+  "শিশুদের কুরআনিক শিক্ষা",
+  "কুরআন শিক্ষা বিভাগ",
+  "তাজবীদুল কুরআন বিভাগ",
+  "আন্তর্জাতিক হিফজুল কুরআন বিভাগ",
+  "হিফজুল কুরআন বিভাগ",
+  "আরবি ভাষা ও ব্যাকরণ বিভাগ",
+  "ইসলামিক স্টাডিজ ও ফিকহ বিভাগ",
+];
+
+function sanitizeDepartment(rawDept) {
+  const cleaned = String(rawDept || "").trim();
+  return cleaned || "কুরআন শিক্ষা বিভাগ";
+}
+
 const PUBLISHED_FILTER = {
   $or: [
     { status: "approved", isPublished: true },
@@ -183,7 +206,9 @@ async function getAllCourses(req, res) {
     }
 
     if (req.query.department && req.query.department !== "all") {
-      andFilters.push({ department: req.query.department });
+      const deptTrimmed = String(req.query.department).trim();
+      const escapedDept = deptTrimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      andFilters.push({ department: { $regex: `^${escapedDept}$`, $options: "i" } });
     }
 
     if (req.query.level && req.query.level !== "all") {
@@ -396,7 +421,7 @@ async function createCourse(req, res) {
       titleBn,
       title: titleBn,
       titleEn: (body.titleEn || "").trim(),
-      department: (body.department || body.category || "কুরআন শিক্ষা বিভাগ").trim(),
+      department: sanitizeDepartment(body.department || body.category),
       badge: (body.badge || (isAdminActor ? "অনলাইন লাইভ • নতুন ব্যাচ" : "অনলাইন লাইভ • প্রস্তাবিত")).trim(),
       level: (body.level || "Beginner").trim(),
       classDuration: (body.classDuration || "৪৫ মিনিট").trim(),

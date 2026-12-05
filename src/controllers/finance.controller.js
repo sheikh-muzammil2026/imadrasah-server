@@ -4,6 +4,8 @@ const {
   getUsersCollection,
   getCourseEnrollmentsCollection,
 } = require("../config/db");
+const { sendGuardianFeeReminderEmail } = require("../utils/mailer");
+const { recordAuditLog } = require("../services/auditLog.service");
 
 const getCategoriesCollection = () => getDB().collection("finance_categories");
 const getTransactionsCollection = () => getDB().collection("finance_transactions");
@@ -123,7 +125,10 @@ async function lookupTeacher(req, res) {
     const q = String(req.query?.q || "").trim();
     const usersCol = getUsersCollection();
 
-    const query = { role: "teacher" };
+    const includeAdmins = String(req.query?.includeAdmins || "").toLowerCase() === "true";
+    const query = includeAdmins
+      ? { role: { $in: ["teacher", "admin", "super_admin"] } }
+      : { role: { $in: ["teacher", "admin"] } };
     if (q) {
       const rx = { $regex: escapeRegex(q), $options: "i" };
       query.$or = [
@@ -143,6 +148,7 @@ async function lookupTeacher(req, res) {
           phone: 1,
           department: 1,
           designation: 1,
+          role: 1,
           status: 1,
         },
       })
@@ -157,6 +163,7 @@ async function lookupTeacher(req, res) {
         _id: String(t._id),
         id: String(t._id),
         teacherId: t.teacherId || "",
+        role: t.role || "teacher",
         name: t.name || "",
         email: t.email || "",
         phone: t.phone || "",
@@ -463,8 +470,12 @@ async function getMyFinanceHistory(req, res) {
     let transactions = [];
     if (orConditions.length > 0) {
       const txCol = getTransactionsCollection();
+      const baseQuery =
+        resolvedRole === "admin" || resolvedRole === "super_admin"
+          ? { $and: [{ $or: orConditions }, { type: "expense" }] }
+          : { $or: orConditions };
       transactions = await txCol
-        .find({ $or: orConditions })
+        .find(baseQuery)
         .sort({ date: -1, createdAt: -1 })
         .toArray();
     }
@@ -544,7 +555,12 @@ async function getMyFinanceHistory(req, res) {
       summary: {
         totalIncome,
         totalExpense,
-        totalAmount: resolvedRole === "teacher" ? totalExpense : totalIncome,
+        totalAmount:
+          resolvedRole === "teacher" ||
+          resolvedRole === "admin" ||
+          resolvedRole === "super_admin"
+            ? totalExpense
+            : totalIncome,
         count: transactions.length,
       },
       transactions: transactions.map((tx) => ({ ...tx, _id: String(tx._id) })),
@@ -625,6 +641,7 @@ async function getUserFinanceHistory(req, res) {
             role: userDoc.role,
             teacherId: userDoc.teacherId || null,
             studentId: userDoc.studentId || null,
+            paymentDetails: userDoc.paymentDetails || null,
           }
         : null,
       summary: {
@@ -640,6 +657,365 @@ async function getUserFinanceHistory(req, res) {
       success: false,
       message: "ব্যবহারকারীর আর্থিক ইতিহাস লোড করতে সমস্যা হয়েছে।",
       transactions: [],
+    });
+  }
+}
+
+// Helper: Parse numeric expected monthly fee from enrollment or default
+function parseNumericFee(rawFee, fallback = 2000) {
+  const num = Number(rawFee);
+  if (!Number.isNaN(num) && num > 0) return num;
+  const match = String(rawFee || "").replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return fallback;
+}
+
+const BN_MONTH_SHORT = [
+  "জানু",
+  "ফেব্রু",
+  "মার্চ",
+  "এপ্রিল",
+  "মে",
+  "জুন",
+  "জুলাই",
+  "আগস্ট",
+  "সেপ্টে",
+  "অক্টো",
+  "নভে",
+  "ডিসে",
+];
+
+function getRecentMonths(targetMonth, count = 6) {
+  const [yStr, mStr] = String(targetMonth || getCurrentMonthKey()).split("-");
+  const baseYear = Number(yStr) || new Date().getFullYear();
+  const baseMonthIdx = Math.max(0, Math.min(11, (Number(mStr) || 1) - 1));
+  const list = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(baseYear, baseMonthIdx - i, 1);
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const key = `${y}-${String(m).padStart(2, "0")}`;
+    list.push({
+      month: key,
+      label: `${BN_MONTH_SHORT[m - 1]} ${String(y).slice(-2)}`,
+    });
+  }
+  return list;
+}
+
+// Monthly Student Fee Status & Real-Time 6-Month Bar Chart Data (GET /api/finance/student-fee-status?month=YYYY-MM)
+async function getStudentFeeStatus(req, res) {
+  try {
+    const rawMonth = String(req.query?.month || "").trim();
+    const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : getCurrentMonthKey();
+
+    const usersCol = getUsersCollection();
+    const enrollmentsCol = getCourseEnrollmentsCollection();
+    const txCol = getTransactionsCollection();
+
+    const recentMonths = getRecentMonths(month, 6);
+    const recentMonthSet = new Set(recentMonths.map((m) => m.month));
+
+    const [studentUsers, approvedEnrollments, allIncomeTxs] = await Promise.all([
+      usersCol
+        .find(
+          { role: "student", status: { $nin: ["inactive", "suspended"] } },
+          { projection: { password: 0, passwordHash: 0 } }
+        )
+        .sort({ studentId: 1, name: 1 })
+        .toArray(),
+      enrollmentsCol
+        .find({ status: "approved" }, { projection: { passwordHash: 0 } })
+        .sort({ approvedAt: -1 })
+        .toArray(),
+      txCol
+        .find({ type: "income" })
+        .sort({ date: -1, createdAt: -1 })
+        .toArray(),
+    ]);
+
+    // Build unified active student registry (keyed by lowercase email or _id)
+    const studentMap = new Map();
+    for (const u of studentUsers) {
+      const emailKey = String(u.email || "").toLowerCase().trim();
+      const key = emailKey || String(u._id);
+      const primaryCourse =
+        Array.isArray(u.enrolledCourses) && u.enrolledCourses.length > 0
+          ? u.enrolledCourses[0]?.courseTitle || ""
+          : "";
+      studentMap.set(key, {
+        studentUserId: String(u._id),
+        studentId: u.studentId || "",
+        name: u.name || emailKey,
+        email: emailKey,
+        guardianEmail: String(u.guardianEmail || emailKey).toLowerCase().trim(),
+        phone: u.whatsapp || u.phone || "",
+        courseTitle: primaryCourse || "নির্ধারিত কোর্স",
+        expectedFee: parseNumericFee(u.monthlyFee, 2000),
+        currency: "BDT",
+      });
+    }
+
+    for (const enr of approvedEnrollments) {
+      const emailKey = String(enr.userEmail || "").toLowerCase().trim();
+      const key = emailKey || String(enr.userId || enr._id);
+      const expected = parseNumericFee(enr.paidAmount || enr.fee, 2000);
+      if (studentMap.has(key)) {
+        const cur = studentMap.get(key);
+        if (!cur.studentId && enr.studentId) cur.studentId = enr.studentId;
+        if (!cur.phone && (enr.whatsapp || enr.phone)) cur.phone = enr.whatsapp || enr.phone;
+        if (enr.courseTitle) cur.courseTitle = enr.courseTitle;
+        if (expected > 0) cur.expectedFee = expected;
+        if (enr.currency) cur.currency = enr.currency;
+      } else {
+        studentMap.set(key, {
+          studentUserId: String(enr.userId || ""),
+          studentId: enr.studentId || "",
+          name: enr.userName || emailKey,
+          email: emailKey,
+          guardianEmail: emailKey,
+          phone: enr.whatsapp || enr.phone || "",
+          courseTitle: enr.courseTitle || "কোর্স",
+          expectedFee: expected,
+          currency: enr.currency || "BDT",
+        });
+      }
+    }
+
+    const activeStudents = Array.from(studentMap.values());
+
+    // Helper: match income transactions to a student for a specific month
+    const matchStudentMonthPayments = (student, targetMonth) => {
+      const sEmail = String(student.email || "").toLowerCase();
+      const sId = String(student.studentId || "").trim();
+      const sUid = String(student.studentUserId || "").trim();
+      let paid = 0;
+      let latestTx = null;
+
+      for (const tx of allIncomeTxs) {
+        const txMonth =
+          tx.salaryMonth && /^\d{4}-\d{2}$/.test(tx.salaryMonth)
+            ? tx.salaryMonth
+            : String(tx.date || "").slice(0, 7);
+        if (txMonth !== targetMonth) continue;
+
+        const matchesUid = sUid && String(tx.recipientUserId || "") === sUid;
+        const matchesEmail =
+          sEmail && String(tx.recipientEmail || "").toLowerCase().trim() === sEmail;
+        const matchesSid = sId && String(tx.studentId || "").trim() === sId;
+
+        if (matchesUid || matchesEmail || matchesSid) {
+          paid += Number(tx.amount) || 0;
+          if (!latestTx) latestTx = tx;
+        }
+      }
+
+      return { paid, latestTx };
+    };
+
+    // Selected month detailed breakdown
+    let paidCount = 0;
+    let unpaidCount = 0;
+    let totalCollected = 0;
+    let totalDue = 0;
+
+    const students = activeStudents.map((st) => {
+      const { paid, latestTx } = matchStudentMonthPayments(st, month);
+      const isPaid = paid > 0;
+      const dueAmount = isPaid ? Math.max(0, st.expectedFee - paid) : st.expectedFee;
+
+      if (isPaid) {
+        paidCount += 1;
+        totalCollected += paid;
+      } else {
+        unpaidCount += 1;
+        totalDue += st.expectedFee;
+      }
+
+      return {
+        ...st,
+        paidAmount: paid,
+        dueAmount,
+        status: isPaid ? "paid" : "unpaid",
+        lastPaymentDate: latestTx?.date || null,
+        paymentMethod: latestTx?.paymentMethod || "",
+        voucherNo: latestTx?.voucherNo || "",
+      };
+    });
+
+    // Sort: unpaid first so admins immediately see who needs follow-up, then by studentId
+    students.sort((a, b) => {
+      if (a.status !== b.status) return a.status === "unpaid" ? -1 : 1;
+      return String(a.studentId || "").localeCompare(String(b.studentId || ""));
+    });
+
+    // Build 6-month real-time bar chart trend
+    const monthlyTrend = recentMonths.map((mObj) => {
+      let mPaidCount = 0;
+      let mUnpaidCount = 0;
+      let mCollected = 0;
+      let mDue = 0;
+
+      for (const st of activeStudents) {
+        const { paid } = matchStudentMonthPayments(st, mObj.month);
+        if (paid > 0) {
+          mPaidCount += 1;
+          mCollected += paid;
+        } else {
+          mUnpaidCount += 1;
+          mDue += st.expectedFee;
+        }
+      }
+
+      // Also include unlinked general tuition income in chart if higher
+      let rawMonthIncome = 0;
+      if (recentMonthSet.has(mObj.month)) {
+        for (const tx of allIncomeTxs) {
+          const txMonth =
+            tx.salaryMonth && /^\d{4}-\d{2}$/.test(tx.salaryMonth)
+              ? tx.salaryMonth
+              : String(tx.date || "").slice(0, 7);
+          if (txMonth === mObj.month) {
+            rawMonthIncome += Number(tx.amount) || 0;
+          }
+        }
+      }
+
+      return {
+        month: mObj.month,
+        label: mObj.label,
+        collected: Math.max(mCollected, rawMonthIncome),
+        due: mDue,
+        paidCount: mPaidCount,
+        unpaidCount: mUnpaidCount,
+      };
+    });
+
+    const totalStudents = students.length;
+    const collectionRate =
+      totalStudents > 0 ? Math.round((paidCount / totalStudents) * 100) : 0;
+
+    return res.json({
+      success: true,
+      month,
+      summary: {
+        totalStudents,
+        paidCount,
+        unpaidCount,
+        totalCollected,
+        totalDue,
+        collectionRate,
+      },
+      students,
+      monthlyTrend,
+    });
+  } catch (err) {
+    console.error("getStudentFeeStatus error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "শিক্ষার্থীদের মাসিক ফি তথ্য লোড করতে সমস্যা হয়েছে।",
+      students: [],
+      monthlyTrend: [],
+    });
+  }
+}
+
+// Send Guardian Fee Reminder Email — Single or Bulk (POST /api/finance/remind-guardian)
+async function remindGuardian(req, res) {
+  try {
+    const body = req.body || {};
+    const month = String(body.month || getCurrentMonthKey()).trim();
+
+    let list = [];
+    if (Array.isArray(body.recipients) && body.recipients.length > 0) {
+      list = body.recipients.slice(0, 50);
+    } else if (body.guardianEmail || body.email) {
+      list = [
+        {
+          guardianEmail: body.guardianEmail || body.email,
+          studentName: body.studentName || body.name || "শিক্ষার্থী",
+          studentId: body.studentId || "",
+          courseTitle: body.courseTitle || "",
+          dueAmount: Number(body.dueAmount || body.expectedFee || 0),
+          currency: body.currency || "BDT",
+        },
+      ];
+    }
+
+    if (list.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "গার্ডিয়ানের বৈধ ইমেইল ঠিকানা পাওয়া যায়নি।",
+      });
+    }
+
+    let sentCount = 0;
+    const failedList = [];
+
+    for (const item of list) {
+      const toEmail = String(item.guardianEmail || item.email || "").trim();
+      if (!toEmail || !toEmail.includes("@")) {
+        failedList.push({ name: item.studentName || "Unknown", reason: "অবৈধ ইমেইল" });
+        continue;
+      }
+      try {
+        await sendGuardianFeeReminderEmail({
+          toEmail,
+          studentName: item.studentName || item.name || "শিক্ষার্থী",
+          studentId: item.studentId || "",
+          courseTitle: item.courseTitle || "",
+          monthLabel: month,
+          dueAmount: Number(item.dueAmount || item.expectedFee || 0),
+          currency: item.currency || "BDT",
+        });
+        sentCount += 1;
+      } catch (mailErr) {
+        failedList.push({
+          name: item.studentName || toEmail,
+          email: toEmail,
+          reason: mailErr?.message || "মেইল পাঠানো যায়নি",
+        });
+      }
+    }
+
+    await recordAuditLog({
+      actor: req.user,
+      action: "GUARDIAN_FEE_REMINDER_SENT",
+      target: { type: "finance_reminder", id: month, name: `Month ${month}` },
+      details: { sentCount, failedCount: failedList.length },
+      ip: req.ip,
+    }).catch(() => {});
+
+    if (sentCount === 0) {
+      return res.status(502).json({
+        success: false,
+        sentCount: 0,
+        failedCount: failedList.length,
+        failedList,
+        message:
+          failedList[0]?.reason ||
+          "গার্ডিয়ানের ইমেইলে রিমাইন্ডার পাঠানো সম্ভব হয়নি। SMTP কনফিগারেশন যাচাই করুন।",
+      });
+    }
+
+    return res.json({
+      success: true,
+      sentCount,
+      failedCount: failedList.length,
+      failedList,
+      message:
+        list.length === 1
+          ? `${list[0].studentName || "শিক্ষার্থী"}-এর গার্ডিয়ানের ইমেইলে ফি অনুস্মারক পাঠানো হয়েছে!`
+          : `${sentCount} জন শিক্ষার্থীর গার্ডিয়ানের ইমেইলে ফি অনুস্মারক পাঠানো হয়েছে!`,
+    });
+  } catch (err) {
+    console.error("remindGuardian error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "গার্ডিয়ান রিমাইন্ডার ইমেইল পাঠাতে ত্রুটি হয়েছে।",
     });
   }
 }
@@ -668,5 +1044,7 @@ module.exports = {
   getMonthlyReport,
   getMyFinanceHistory,
   getUserFinanceHistory,
+  getStudentFeeStatus,
+  remindGuardian,
   deleteTransaction,
 };

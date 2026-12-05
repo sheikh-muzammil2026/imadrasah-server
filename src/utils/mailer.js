@@ -210,6 +210,81 @@ async function sendTeacherApplicationOtpEmail({ toEmail, otp, userName }) {
   });
 }
 
+async function sendGuardianFeeReminderEmail({
+  toEmail,
+  studentName,
+  studentId,
+  courseTitle,
+  monthLabel,
+  dueAmount,
+  currency = "BDT",
+}) {
+  const formattedAmount =
+    currency === "USD"
+      ? `$${Number(dueAmount || 0).toLocaleString("en-US")}`
+      : `৳${Number(dueAmount || 0).toLocaleString("bn-BD")}`;
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="bn">
+    <head>
+      <meta charset="utf-8">
+      <title>মাসিক টিউশন ফি অনুস্মারক</title>
+    </head>
+    <body style="font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;background-color:#E3F2FD;margin:0;padding:20px;color:#072B66;">
+      <div style="max-width:580px;margin:0 auto;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #90CAF9;box-shadow:0 8px 24px rgba(13,71,161,0.12);">
+        <div style="background:linear-gradient(135deg,#072B66 0%,#0D47A1 65%,#2196F3 100%);color:#ffffff;padding:28px 24px;text-align:center;">
+          <h1 style="margin:0;font-size:20px;font-weight:800;">${INSTITUTE_NAME_BN}</h1>
+          <p style="margin:6px 0 0 0;font-size:12px;color:#E3F2FD;">${INSTITUTE_NAME_EN} • মাসিক ফি অনুস্মারক (Tuition Fee Reminder)</p>
+        </div>
+        <div style="padding:28px 24px;">
+          <p style="font-size:15px;font-weight:700;margin:0 0 12px 0;">আসসালামু আলাইকুম সম্মানিত অভিভাবক,</p>
+          <p style="font-size:14px;line-height:1.7;color:#334155;margin:0 0 16px 0;">
+            ${INSTITUTE_NAME_BN} (${INSTITUTE_NAME_EN})-এর পক্ষ থেকে আন্তরিক শুভেচ্ছা। সবিনয়ে জানানো যাচ্ছে যে, আপনার শিক্ষার্থী <strong>${studentName || "শিক্ষার্থী"}</strong>${studentId ? ` (আইডি: ${studentId})` : ""}-এর <strong>${monthLabel || "চলতি মাস"}</strong> মাসের কোর্স ফি এখনও বকেয়া রয়েছে।
+          </p>
+          <div style="background:#F4F9FF;border:1px solid #90CAF9;border-radius:14px;padding:18px;margin:18px 0;">
+            <table style="width:100%;border-collapse:collapse;font-size:13px;color:#072B66;">
+              <tr>
+                <td style="padding:6px 0;color:#64748b;">শিক্ষার্থীর নাম:</td>
+                <td style="padding:6px 0;font-weight:700;text-align:right;">${studentName || "—"}</td>
+              </tr>
+              ${studentId ? `<tr><td style="padding:6px 0;color:#64748b;">শিক্ষার্থী আইডি:</td><td style="padding:6px 0;font-weight:700;text-align:right;">${studentId}</td></tr>` : ""}
+              ${courseTitle ? `<tr><td style="padding:6px 0;color:#64748b;">কোর্স:</td><td style="padding:6px 0;font-weight:700;text-align:right;">${courseTitle}</td></tr>` : ""}
+              <tr>
+                <td style="padding:6px 0;color:#64748b;">মাস (Billing Month):</td>
+                <td style="padding:6px 0;font-weight:700;text-align:right;">${monthLabel || "চলতি মাস"}</td>
+              </tr>
+              <tr style="border-top:1px solid #90CAF9;">
+                <td style="padding:10px 0 2px 0;font-weight:800;color:#0D47A1;">বকেয়া পরিমাণ (Due Amount):</td>
+                <td style="padding:10px 0 2px 0;font-size:18px;font-weight:900;color:#be123c;text-align:right;">${formattedAmount}</td>
+              </tr>
+            </table>
+          </div>
+          <p style="font-size:13px;line-height:1.7;color:#475569;margin:0 0 12px 0;">
+            অনুগ্রহ করে সুবিধাজনক সময়ে অফিশিয়াল ব্যাংক হিসাব বা আন্তর্জাতিক পেমেন্ট মাধ্যমের মাধ্যমে বকেয়া ফি পরিশোধ করে আমাদের হোয়াটসঅ্যাপে (${CONTACT_WHATSAPP}) ট্রানজেকশন স্লিপ পাঠিয়ে সহযোগিতা করুন। ইতোমধ্যে পরিশোধ করে থাকলে এই বার্তাটি উপেক্ষা করুন।
+          </p>
+          <p style="font-size:12px;color:#64748b;margin:16px 0 0 0;">
+            Dear Guardian, this is a gentle reminder that the monthly tuition fee (${formattedAmount}) for ${studentName || "your child"} for ${monthLabel || "this month"} is currently pending. Please contact us via WhatsApp (${CONTACT_WHATSAPP}) or email (${CONTACT_EMAIL}) once paid.
+          </p>
+        </div>
+        <div style="background:#F8FAFC;padding:16px 24px;text-align:center;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
+          <p style="margin:0 0 4px 0;">© ${new Date().getFullYear()} ${INSTITUTE_NAME_BN} (${INSTITUTE_NAME_EN})। সর্বস্বত্ব সংরক্ষিত।</p>
+          <p style="margin:0;">ইমেইল: ${CONTACT_EMAIL} | হোয়াটসঅ্যাপ: ${CONTACT_WHATSAPP}</p>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+
+  return sendRealMail({
+    toEmail,
+    subject: `[${INSTITUTE_SHORT_BN}] মাসিক ফি অনুস্মারক (${monthLabel || "চলতি মাস"}) — ${studentName || "শিক্ষার্থী"}`,
+    html,
+    text: `[${INSTITUTE_NAME_EN} / ${INSTITUTE_NAME_BN}] আসসালামু আলাইকুম। শিক্ষার্থী ${studentName || ""}${studentId ? ` (ID: ${studentId})` : ""}-এর ${monthLabel || ""} মাসের কোর্স ফি (${formattedAmount}) বকেয়া রয়েছে। অনুগ্রহ করে ফি পরিশোধ করে হোয়াটসঅ্যাপ (${CONTACT_WHATSAPP}) অথবা ইমেইল (${CONTACT_EMAIL})-এ জানান।`,
+    label: "Guardian Fee Reminder",
+  });
+}
+
 module.exports = {
   verifySmtpConnection,
   sendOtpEmail,
@@ -217,4 +292,5 @@ module.exports = {
   sendEnrollmentOtpEmail,
   sendRegisterOtpEmail,
   sendTeacherApplicationOtpEmail,
+  sendGuardianFeeReminderEmail,
 };

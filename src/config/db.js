@@ -83,4 +83,5 @@ module.exports = {
   getEmailVerificationsCollection: () => getDB().collection("email_verifications"),
   getFinanceCategoriesCollection: () => getDB().collection("finance_categories"),
   getFinanceTransactionsCollection: () => getDB().collection("finance_transactions"),
+  getNoticesCollection: () => getDB().collection("notices"),
 };
