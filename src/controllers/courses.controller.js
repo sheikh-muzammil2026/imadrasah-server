@@ -27,17 +27,20 @@ function extractHourlyRate(doc) {
   return "$7 / ঘণ্টা";
 }
 
+function sanitizeModeLabel(value) {
+  return String(value)
+    .trim()
+    .replace(/১-অন-১/g, "১-টু-১")
+    .replace(/ওয়ান-অন-ওয়ান|ওয়ান-অন-ওয়ান/g, "ওয়ান-টু-ওয়ান")
+    .replace(/1-on-1|1\s+on\s+1|one-on-one/gi, "1-to-1");
+}
+
 function normalizeCourseModes(rawModes, fallbackLabel) {
   if (Array.isArray(rawModes) && rawModes.length > 0) {
-    return rawModes
-      .map((m) => String(m).trim().replace(/১-অন-১/g, "১-টু-১").replace(/1-on-1/gi, "1-to-1"))
-      .filter(Boolean);
+    return rawModes.map(sanitizeModeLabel).filter(Boolean);
   }
   if (typeof rawModes === "string" && rawModes.trim()) {
-    return rawModes
-      .split(",")
-      .map((m) => m.trim().replace(/১-অন-১/g, "১-টু-১").replace(/1-on-1/gi, "1-to-1"))
-      .filter(Boolean);
+    return rawModes.split(",").map(sanitizeModeLabel).filter(Boolean);
   }
   if (fallbackLabel && /গ্রুপ|group/i.test(fallbackLabel)) {
     return ["১-টু-১ প্রাইভেট ক্লাস", "গ্রুপ ব্যাচ"];

@@ -8,8 +8,8 @@ const BRANDING = {
   shortBn: "কুরআনিয়ন",
   shortEn: "Quraneon",
   contactEmail: "quraneonedu@gmail.com",
-  contactWhatsapp: "+8801767911188",
-  contactPhone: "+880 1767 911 188",
+  contactWhatsapp: "+201556908399",
+  contactPhone: "+201556908399",
   domain: "quraneon.com",
   siteUrl: "https://quraneon.com",
 };
