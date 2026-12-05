@@ -3,6 +3,8 @@
  * Institutional Q&A endpoint with in-memory rate limiting and optional LLM integration
  */
 
+const { BRANDING } = require("../config/branding");
+
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 20;
 const rateLimitMap = new Map();
@@ -38,12 +40,12 @@ function checkRateLimit(clientKey) {
 }
 
 const INSTITUTE = {
-  nameBn: "কুরআন কানন ইন্টারন্যাশনাল ইসলামিক ইনস্টিটিউট",
-  nameEn: "Quran Kanan International Islamic Institute",
-  shortBn: "কুরআন কানন",
-  shortEn: "Quran Kanan",
-  email: "kurankanan@gmail.com",
-  phone: "+880 1767 911 188",
+  nameBn: BRANDING.nameBn,
+  nameEn: BRANDING.nameEn,
+  shortBn: BRANDING.shortBn,
+  shortEn: BRANDING.shortEn,
+  email: BRANDING.contactEmail,
+  phone: BRANDING.contactPhone,
   courses: [
     "1. কুরআন পাঠের ভিত্তি (Quran Reading Foundations) — $63/মাস ($7/ঘণ্টা), ৩ মাস, সপ্তাহে ৪ দিন (৪৫ মিনিট)",
     "2. কুরআন তিলাওয়াত ও তাজবিদ (Quran Recitation & Tajweed) — $72/মাস ($8/ঘণ্টা), ৬ মাস, সপ্তাহে ৩ দিন (৪৫ মিনিট)",

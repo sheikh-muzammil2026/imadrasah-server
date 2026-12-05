@@ -1,7 +1,8 @@
 const { ObjectId } = require("mongodb");
 const { getMonthlyReportsCollection } = require("../config/db");
+const { BRANDING } = require("../config/branding");
 
-const DEFAULT_INSTITUTION_NAME = "কুরআন কানন ইন্টারন্যাশনাল ইসলামিক ইনস্টিটিউট";
+const DEFAULT_INSTITUTION_NAME = BRANDING.nameBn;
 const DEFAULT_TEACHER_NAME = "শায়েখ তারেক জামিল (হাফি)";
 
 async function getMonthlyReports(req, res) {

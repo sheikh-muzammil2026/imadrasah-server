@@ -6,6 +6,7 @@ dotenv.config(); // fallback to cwd if needed
 const express = require("express");
 const cors = require("cors");
 const { connectDB } = require("./src/config/db");
+const { BRANDING } = require("./src/config/branding");
 
 // Import Routes
 const coursesRoutes = require("./src/routes/courses.routes");
@@ -37,7 +38,7 @@ app.use(express.json({ limit: "15mb" }));
 
 // Root healthcheck
 app.get("/", (req, res) => {
-  res.send("Quran Kanon Online Madrasah API is Running!");
+  res.send(`${BRANDING.nameEn} Online Madrasah API is Running!`);
 });
 
 // Modular Routes
@@ -92,13 +93,13 @@ app.use("/enrolled-courses", (req, res, next) => {
 connectDB()
   .then(() => {
     app.listen(port, () => {
-      console.log(`Quran Kanon Server listening on port ${port}`);
+      console.log(`${BRANDING.nameEn} Server listening on port ${port}`);
     });
   })
   .catch((err) => {
     console.error("Failed to connect to MongoDB, starting server anyway...", err);
     app.listen(port, () => {
-      console.log(`Quran Kanon Server listening on port ${port} (DB connecting in background)`);
+      console.log(`${BRANDING.nameEn} Server listening on port ${port} (DB connecting in background)`);
     });
   });
 

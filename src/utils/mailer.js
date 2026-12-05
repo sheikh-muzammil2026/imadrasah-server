@@ -1,10 +1,11 @@
 const nodemailer = require("nodemailer");
+const { BRANDING } = require("../config/branding");
 
-const INSTITUTE_NAME_BN = "কুরআন কানন ইন্টারন্যাশনাল ইসলামিক ইনস্টিটিউট";
-const INSTITUTE_NAME_EN = "Quran Kanan International Islamic Institute";
-const INSTITUTE_SHORT_BN = "কুরআন কানন";
-const CONTACT_EMAIL = "kurankanan@gmail.com";
-const CONTACT_WHATSAPP = "+8801767911188";
+const INSTITUTE_NAME_BN = BRANDING.nameBn;
+const INSTITUTE_NAME_EN = BRANDING.nameEn;
+const INSTITUTE_SHORT_BN = BRANDING.shortBn;
+const CONTACT_EMAIL = BRANDING.contactEmail;
+const CONTACT_WHATSAPP = BRANDING.contactWhatsapp;
 
 function getSmtpConfig() {
   const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
@@ -131,7 +132,7 @@ async function sendOtpEmail({ toEmail, otp, userName }) {
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] আপনার ভেরিফিকেশন কোড: ${otp}`,
     html,
-    text: `আপনার ইমেইল পরিবর্তনের ভেরিফিকেশন কোড (OTP): ${otp} (মেয়াদ: ১৫ মিনিট)।`,
+    text: `[${INSTITUTE_NAME_EN} / ${INSTITUTE_NAME_BN}] আপনার ইমেইল পরিবর্তনের ভেরিফিকেশন কোড (OTP): ${otp} (মেয়াদ: ১৫ মিনিট)। যোগাযোগ: ${CONTACT_EMAIL}`,
     label: "Email Change OTP",
   });
 }
@@ -149,7 +150,7 @@ async function sendPasswordResetEmail({ toEmail, otp, userName }) {
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] পাসওয়ার্ড রিসেট কোড: ${otp}`,
     html,
-    text: `আপনার পাসওয়ার্ড রিসেট ভেরিফিকেশন কোড (OTP): ${otp} (মেয়াদ: ১৫ মিনিট)।`,
+    text: `[${INSTITUTE_NAME_EN} / ${INSTITUTE_NAME_BN}] আপনার পাসওয়ার্ড রিসেট ভেরিফিকেশন কোড (OTP): ${otp} (মেয়াদ: ১৫ মিনিট)। যোগাযোগ: ${CONTACT_EMAIL}`,
     label: "Password Reset OTP",
   });
 }
@@ -168,7 +169,7 @@ async function sendEnrollmentOtpEmail({ toEmail, otp, userName, courseTitle }) {
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] কোর্স ভর্তি যাচাইকরণ কোড: ${otp}`,
     html,
-    text: `আপনার কোর্স ভর্তি যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)।`,
+    text: `[${INSTITUTE_NAME_EN} / ${INSTITUTE_NAME_BN}] আপনার কোর্স ভর্তি যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)। যোগাযোগ: ${CONTACT_EMAIL}`,
     label: "Enrollment OTP",
   });
 }
@@ -186,7 +187,7 @@ async function sendRegisterOtpEmail({ toEmail, otp, userName }) {
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] নিবন্ধন যাচাইকরণ কোড: ${otp}`,
     html,
-    text: `আপনার নতুন অ্যাকাউন্ট নিবন্ধন যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)।`,
+    text: `[${INSTITUTE_NAME_EN} / ${INSTITUTE_NAME_BN}] আপনার নতুন অ্যাকাউন্ট নিবন্ধন যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)। যোগাযোগ: ${CONTACT_EMAIL}`,
     label: "Register OTP",
   });
 }
@@ -204,7 +205,7 @@ async function sendTeacherApplicationOtpEmail({ toEmail, otp, userName }) {
     toEmail,
     subject: `[${INSTITUTE_SHORT_BN}] শিক্ষক আবেদন যাচাইকরণ কোড: ${otp}`,
     html,
-    text: `আপনার শিক্ষক আবেদন যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)।`,
+    text: `[${INSTITUTE_NAME_EN} / ${INSTITUTE_NAME_BN}] আপনার শিক্ষক আবেদন যাচাইকরণ কোড (OTP): ${otp} (মেয়াদ: ১০ মিনিট)। যোগাযোগ: ${CONTACT_EMAIL}`,
     label: "Teacher Application OTP",
   });
 }
